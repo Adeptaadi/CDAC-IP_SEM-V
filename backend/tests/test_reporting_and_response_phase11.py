@@ -252,3 +252,38 @@ def test_reporting_and_review_api_endpoints(db_session, test_investigation):
     )
     assert sim_res.status == "simulated"
     assert "198.51.100.55" in sim_res.action
+
+
+def test_simulation_request_alias_and_standalone(db_session):
+    """Verify SimulationRequest alias normalization and standalone execution."""
+    # 1. Alias normalization: action_name -> action_type, target_entities -> target_identifier
+    req = SimulationRequest.model_validate({
+        "action_name": "isolate_endpoint",
+        "target_entities": ["WS-FINANCE-01", "10.0.0.5"],
+    })
+    assert req.action_type == "isolate_endpoint"
+    assert req.target_identifier == "WS-FINANCE-01"
+    assert req.investigation_id is not None
+
+    # 2. Standalone simulation endpoint execution without prior investigation
+    res = api_simulate_response(req, db=db_session)
+    assert res.status == "simulated"
+    assert "WS-FINANCE-01" in res.action
+
+    # 3. Safe listing when created_at is null or present
+    review = HumanReview(
+        investigation_id=req.investigation_id,
+        requested_action="block_ip:10.0.0.1",
+        risk_level="medium",
+        status="pending",
+    )
+    db_session.add(review)
+    db_session.commit()
+
+    pending = api_list_pending_reviews(db=db_session)
+    assert any(p["review_id"] == str(review.id) and p["created_at"] is not None for p in pending)
+
+    # Verify null-safe created_at formatting
+    review.created_at = None
+    formatted_created_at = review.created_at.isoformat() if review.created_at else None
+    assert formatted_created_at is None

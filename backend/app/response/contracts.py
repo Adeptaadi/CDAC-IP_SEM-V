@@ -1,7 +1,7 @@
 import uuid
 from typing import Literal, Optional, List, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 SimulationActionType = Literal[
     "isolate_endpoint",
@@ -18,11 +18,30 @@ class SimulationRequest(BaseModel):
     """Request to safely simulate an active response action without operational disruption."""
     model_config = ConfigDict(extra="allow")
 
-    investigation_id: uuid.UUID
+    investigation_id: Optional[uuid.UUID] = Field(default_factory=uuid.uuid4)
     action_type: SimulationActionType
     target_identifier: str
     target_entity_id: Optional[uuid.UUID] = None
     parameters: Dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # Support frontend alias action_name -> action_type
+            if "action_name" in data and "action_type" not in data:
+                data["action_type"] = data["action_name"]
+            # Support frontend alias target_entities (list) -> target_identifier (str)
+            if "target_entities" in data and "target_identifier" not in data:
+                entities = data.get("target_entities")
+                if isinstance(entities, list) and entities:
+                    data["target_identifier"] = str(entities[0])
+                elif entities:
+                    data["target_identifier"] = str(entities)
+            # Default investigation_id if missing or empty
+            if not data.get("investigation_id"):
+                data["investigation_id"] = uuid.uuid4()
+        return data
 
 
 class SimulationResult(BaseModel):
@@ -30,7 +49,7 @@ class SimulationResult(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     simulation_id: uuid.UUID
-    investigation_id: uuid.UUID
+    investigation_id: Optional[uuid.UUID] = None
     action: str
     target_identifier: str
     status: str = "simulated"

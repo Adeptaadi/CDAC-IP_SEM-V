@@ -27,7 +27,7 @@ def list_pending_reviews(db: Session = Depends(get_db)):
             "requested_action": r.requested_action,
             "risk_level": r.risk_level,
             "status": r.status,
-            "created_at": r.created_at.isoformat(),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in reviews
     ]
