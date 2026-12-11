@@ -287,3 +287,37 @@ def test_simulation_request_alias_and_standalone(db_session):
     review.created_at = None
     formatted_created_at = review.created_at.isoformat() if review.created_at else None
     assert formatted_created_at is None
+
+
+def test_grounding_verifier_and_critic_and_revision(db_session, test_investigation):
+    """Verify ReportGroundingVerifier, InvestigationCritic, and diff-based report revision."""
+    from app.reporting.verifier import report_grounding_verifier
+    from app.planner.critic import investigation_critic_instance
+    from app.planner.selection import InvestigationStateSnapshot
+    from app.api.reporting_router import revise_report_section, ReportRevisionRequest
+
+    # 1. Grounding verifier flags fabricated [EV-99999999] marker
+    report = reporting_service_instance.generate_report(test_investigation.investigation_id, db=db_session)
+    report.sections[0].content += " See fabricated [EV-99999999]."
+    audit = report_grounding_verifier.verify_report(report)
+    assert not audit.is_grounded
+    assert "[EV-99999999]" in audit.ungrounded_citations
+
+    # 2. Critic flags insufficient evidence diversity
+    snap = InvestigationStateSnapshot(
+        investigation_id=str(test_investigation.investigation_id),
+        confidence=0.90,
+        cycle_number=3,
+    )
+    critic_res = investigation_critic_instance.audit_investigation(snap, evidence=[], hypotheses=[])
+    assert not critic_res.passed
+    assert len(critic_res.gaps) >= 1
+
+    # 3. Diff-based revision returns before/after without mutating DB
+    rev = revise_report_section(
+        test_investigation.investigation_id,
+        ReportRevisionRequest(instruction="shorten executive summary", section_title="Executive Summary"),
+        db=db_session,
+    )
+    assert "before" in rev and "after" in rev
+    assert len(rev["after"]) <= len(rev["before"]) + 50

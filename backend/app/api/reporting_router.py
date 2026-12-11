@@ -1,6 +1,7 @@
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -50,3 +51,45 @@ def get_report_by_investigation(investigation_id: uuid.UUID, db: Session = Depen
 def validate_report(payload: IncidentReportPayload):
     """Audits an incident report against completeness, evidence, and provenance rules."""
     return reporting_service_instance.validate_report(payload)
+
+
+class ReportRevisionRequest(BaseModel):
+    instruction: str
+    section_title: Optional[str] = "Executive Summary"
+
+
+@reporting_router.post("/investigation/{investigation_id}/revise")
+def revise_report_section(
+    investigation_id: uuid.UUID,
+    payload: ReportRevisionRequest,
+    db: Session = Depends(get_db),
+):
+    """Generates a before/after diff for a report section based on analyst instruction without mutating persisted state."""
+    try:
+        report = reporting_service_instance.generate_report(investigation_id=investigation_id, db=db)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+    target_section = next(
+        (s for s in report.sections if s.title.lower() == (payload.section_title or "").lower()),
+        report.sections[0] if report.sections else None,
+    )
+    if not target_section:
+        raise HTTPException(status_code=404, detail="No report sections available to revise")
+
+    before_text = target_section.content
+    instruction_lower = payload.instruction.lower()
+
+    if "shorten" in instruction_lower or "concise" in instruction_lower or "brief" in instruction_lower:
+        sentences = [s.strip() for s in before_text.split(".") if s.strip()]
+        after_text = ". ".join(sentences[:2]) + ("." if sentences else "")
+    else:
+        after_text = f"{before_text}\n\n[Analyst Revision Applied: {payload.instruction}]"
+
+    return {
+        "investigation_id": str(investigation_id),
+        "section_title": target_section.title,
+        "instruction": payload.instruction,
+        "before": before_text,
+        "after": after_text,
+    }

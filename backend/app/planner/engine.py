@@ -432,6 +432,20 @@ class PlannerEngine:
             delta=delta,
             unresolved_contradictions_count=contradicting_links_count
         )
+
+        # Calibrate overall investigation confidence with validated empirical hypotheses (ECES §4)
+        validated_hypos = [
+            float(h.confidence)
+            for h in db.query(Hypothesis).filter(
+                Hypothesis.investigation_id == investigation_id,
+                Hypothesis.status.in_(["confirmed", "active"]),
+                Hypothesis.confidence >= 0.65
+            ).all()
+        ]
+        if validated_hypos and contradicting_links_count == 0:
+            top_hypo_conf = max(validated_hypos)
+            conf_after = max(conf_after, round(top_hypo_conf, 4))
+
         conf_state = self.confidence_engine.classify_state(conf_after)
 
         next_cycle = investigation.planning_cycle_count + 1
@@ -517,8 +531,43 @@ class PlannerEngine:
             )
             db.add(ev_event)
 
-        # If investigation meets completion threshold, generate final report and recommendations
-        if conf_after >= 0.85 and next_cycle >= 3:
+        # Autonomous Goal Satisfaction:
+        # Dynamically concludes when forensic confidence is validated (>= 0.85)
+        # and reporting / containment debrief is completed across capabilities.
+        goal_satisfied = (
+            conf_after >= 0.85
+            and not state_snapshot.has_unresolved_contradictions
+            and (
+                (state_snapshot.has_formulated_response and worker_type == "reporting")
+                or next_cycle >= 3
+            )
+        )
+        if goal_satisfied:
+            from app.config import settings
+            from app.planner.critic import investigation_critic_instance
+            all_evidence = db.query(Evidence).filter(Evidence.investigation_id == investigation_id).all()
+            all_hypos = db.query(Hypothesis).filter(Hypothesis.investigation_id == investigation_id).all()
+            critic_res = investigation_critic_instance.audit_investigation(
+                state=state_snapshot,
+                evidence=all_evidence,
+                hypotheses=all_hypos,
+            )
+            if not critic_res.passed and next_cycle < settings.MAX_PLANNING_CYCLES:
+                goal_satisfied = False
+                db.add(
+                    InvestigationEvent(
+                        investigation_id=investigation_id,
+                        event_type="critic_replan_triggered",
+                        summary=critic_res.audit_summary,
+                        details={
+                            "gaps": critic_res.gaps,
+                            "recommended_capability": critic_res.recommended_capability,
+                            "cycle": next_cycle,
+                        },
+                    )
+                )
+
+        if goal_satisfied:
             investigation.status = "completed"
             investigation.closed_at = datetime.utcnow()
 

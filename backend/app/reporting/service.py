@@ -241,6 +241,10 @@ class ReportingService:
         else:
             notes.append("All required report sections verified.")
 
+        from app.reporting.verifier import report_grounding_verifier
+        grounding_audit = report_grounding_verifier.verify_report(report)
+        notes.extend(grounding_audit.notes)
+
         return ReportValidationResult(
             is_valid=is_valid,
             missing_sections=missing,
