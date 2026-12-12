@@ -3,6 +3,7 @@ from app.workers.base import BaseWorker
 from app.workers.detection_worker import DetectionWorker
 from app.workers.correlation_worker import CorrelationWorker
 from app.workers.investigation_worker import InvestigationWorker
+from app.workers.verification_worker import VerificationWorker
 from app.workers.reporting_worker import ReportingWorker
 from app.workers.response_worker import ResponseWorker
 from app.schemas.contracts import WorkerType
@@ -11,6 +12,7 @@ WORKER_REGISTRY: Dict[WorkerType, Type[BaseWorker]] = {
     "detection": DetectionWorker,
     "correlation": CorrelationWorker,
     "investigation": InvestigationWorker,
+    "verification": VerificationWorker,
     "reporting": ReportingWorker,
     "response": ResponseWorker,
 }

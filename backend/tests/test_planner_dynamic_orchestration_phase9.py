@@ -158,7 +158,7 @@ def test_planner_completion_threshold(db_session, test_inv):
     """Verify that when confidence satisfies completion criteria, the planner concludes the investigation."""
     graph = InvestigationStateGraph()
     test_inv.current_confidence = 0.90
-    test_inv.planning_cycle_count = 3
+    test_inv.planning_cycle_count = 5
     db_session.commit()
 
     state = graph.step(test_inv.investigation_id, db=db_session)

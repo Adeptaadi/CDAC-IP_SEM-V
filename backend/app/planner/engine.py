@@ -598,6 +598,20 @@ class PlannerEngine:
 
         db.commit()
 
+        # Build structured decision rationale for explainability
+        if getattr(worker_result, "decision_rationale", None) is not None:
+            rationale_payload = worker_result.decision_rationale.model_dump()
+        else:
+            rationale_payload = {
+                "what_is_happening": worker_result.reasoning_summary,
+                "why_decision_taken": selection_rationale,
+                "attack_classification": None,
+                "mitre_technique_id": None,
+                "evidence_refs": [str(c.get("doc_id", "")) for c in (rag_citations or [])[:5]],
+                "alternatives_considered": f"Selected {worker_type} (utility={round(float(utility_score), 3)}) over other workers.",
+            }
+        verification_status = getattr(worker_result, "verification_status", None)
+
         # 8. Broadcast to WebSocket Subscribers
         broadcast_payload = {
             "type": "PLANNER_DECISION",
@@ -623,6 +637,8 @@ class PlannerEngine:
             "findings_count": len(worker_result.new_evidence),
             "novel_count": novel_count,
             "duplicate_count": duplicate_count,
+            "verification_status": verification_status,
+            "decision_rationale": rationale_payload,
         }
         try:
             loop = asyncio.get_running_loop()
@@ -654,6 +670,8 @@ class PlannerEngine:
             "status": investigation.status,
             "novel_count": novel_count,
             "duplicate_count": duplicate_count,
+            "verification_status": verification_status,
+            "decision_rationale": rationale_payload,
         }
 
     def run_autonomous(self, investigation_id: UUID, db: Session, max_steps: int = 10) -> Dict[str, Any]:

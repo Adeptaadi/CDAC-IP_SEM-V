@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal, Optional, List, Dict, Any
 from pydantic import BaseModel, Field, ConfigDict
 
-WorkerType = Literal["detection", "correlation", "investigation", "reporting", "response"]
+WorkerType = Literal["detection", "correlation", "investigation", "verification", "reporting", "response"]
 
 
 class RetrievedChunk(BaseModel):
@@ -41,6 +41,15 @@ class Finding(BaseModel):
     supporting_evidence_ids: List[UUID] = Field(default_factory=list)
 
 
+class DecisionRationale(BaseModel):
+    what_is_happening: str
+    why_decision_taken: str
+    attack_classification: Optional[str] = None
+    mitre_technique_id: Optional[str] = None
+    evidence_refs: List[str] = Field(default_factory=list)
+    alternatives_considered: Optional[str] = None
+
+
 class WorkerResult(BaseModel):
     task_id: UUID
     worker_type: WorkerType
@@ -51,6 +60,8 @@ class WorkerResult(BaseModel):
     hypothesis_updates: List[Dict[str, Any]] = Field(default_factory=list)
     reasoning_summary: str  # 1-3 analyst-facing sentences
     next_task_suggestion: Optional[str] = None
+    verification_status: Optional[Literal["verified", "needs_more_evidence", "contradicted"]] = None
+    decision_rationale: Optional[DecisionRationale] = None
 
 
 # Telemetry Schema

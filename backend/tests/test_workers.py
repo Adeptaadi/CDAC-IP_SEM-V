@@ -10,7 +10,7 @@ from app.workers.response_worker import ResponseWorker
 
 
 def test_worker_registry_contains_all_five():
-    expected = {"detection", "correlation", "investigation", "reporting", "response"}
+    expected = {"detection", "correlation", "investigation", "verification", "reporting", "response"}
     assert set(WORKER_REGISTRY.keys()) == expected
     for w_type in expected:
         worker = get_worker(w_type)

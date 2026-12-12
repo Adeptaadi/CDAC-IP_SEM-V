@@ -2,6 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
+html {
+  font-size: 20px;
+}
+
 :root {
   color-scheme: dark;
 }

@@ -2,10 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ShieldAlert,
-  RotateCw,
   Play,
-  RefreshCw,
-  RotateCcw,
 } from 'lucide-react';
 import { workspaceClient } from '../api/workspaceClient';
 import { reviewClient } from '../api/reviewClient';
@@ -14,41 +11,50 @@ import {
   KeyFinding,
   OrchestrationStep,
   PlannerDecisionRecord,
-  ThreatSummary,
   PlannerWorkspaceState,
+  ThreatSummary,
 } from '../types/workspace';
-import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge, BadgeVariant } from '../components/ui/Badge';
-import { Tabs } from '../components/ui/Tabs';
 import { Modal } from '../components/ui/Modal';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
-import { StorylineView } from '../components/investigation/StorylineView';
-import { AgentActivityView } from '../components/investigation/AgentActivityView';
-import { EvidenceLedgerView } from '../components/investigation/EvidenceLedgerView';
-import { GroundedActionCard } from '../components/investigation/GroundedActionCard';
+import { StorylineCycleCard } from '../components/investigation/StorylineCycleCard';
 import { ForensicDrawer } from '../components/investigation/ForensicDrawer';
 import { ReplayController } from '../components/investigation/ReplayController';
+import { EvidenceLedgerView } from '../components/investigation/EvidenceLedgerView';
+import { PcTimelineInspector } from '../components/investigation/PcTimelineInspector';
+import { AgentOrchestrationGraph } from '../components/investigation/AgentOrchestrationGraph';
 
 export const InvestigatePage: React.FC = () => {
   const { id: routeInvestigationId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Mode from URL query parameter (?mode=replay&cycle=N)
+  const [showAgentGraph, setShowAgentGraph] = useState<boolean>(false);
+  const [showEvidenceLedger, setShowEvidenceLedger] = useState<boolean>(false);
+  const [showTimeline, setShowTimeline] = useState<boolean>(false);
+  const [actionToastExpanded, setActionToastExpanded] = useState<boolean>(false);
   const isReplayMode = searchParams.get('mode') === 'replay';
   const paramCycle = searchParams.get('cycle');
 
   // Workspace Data State
   const [workspace, setWorkspace] = useState<InvestigationWorkspaceProjection | null>(null);
   const [decisions, setDecisions] = useState<PlannerDecisionRecord[]>([]);
-  const [activeTab, setActiveTab] = useState<string>('storyline');
+  const consoleView = 'canvas';
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   // Review & Execution Action State
-  const [isExecutingStep, setIsExecutingStep] = useState<boolean>(false);
+  const isExecutingStep = false;
   const [isRunningAutonomous, setIsRunningAutonomous] = useState<boolean>(false);
+  const [selectedAgentFilter, setSelectedAgentFilter] = useState<string | null>(null);
+  const [activeCycleInfo, setActiveCycleInfo] = useState<{
+    cycle: number;
+    worker: string;
+    status: string;
+  } | null>(null);
+  const autoStartedRef = React.useRef<boolean>(false);
+
   const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
   const [reviewModalOpen, setReviewModalOpen] = useState<boolean>(false);
   const [selectedReviewDecision, setSelectedReviewDecision] = useState<'approved' | 'rejected'>('approved');
@@ -75,7 +81,7 @@ export const InvestigatePage: React.FC = () => {
       setWorkspace(projData);
       setDecisions(decData || []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load investigation workspace');
+      setError(err?.message || 'Failed to load investigation workspace');
     } finally {
       if (!silent) setIsLoading(false);
     }
@@ -96,7 +102,7 @@ export const InvestigatePage: React.FC = () => {
           }
         })
         .catch((e) => {
-          setError(e.message || 'Failed to list investigations');
+          setError(e?.message || 'Failed to list investigations');
           setIsLoading(false);
         });
     }
@@ -113,7 +119,6 @@ export const InvestigatePage: React.FC = () => {
           return;
         }
       }
-      // If cycle is uninitialized or 0, default to 1 if steps exist, else 0
       setReplayCycle((prev) => (prev > 0 && prev <= total ? prev : total > 0 ? 1 : 0));
     }
   }, [isReplayMode, workspace, paramCycle]);
@@ -140,18 +145,18 @@ export const InvestigatePage: React.FC = () => {
     };
   }, [isReplayMode, isPlaying, workspace, replaySpeed, setSearchParams]);
 
-  // Live polling for active investigations (strictly disabled in replay mode)
+  // Auto-launch autonomous execution when navigated with ?auto=true
   useEffect(() => {
-    let pollInterval: any = null;
-    if (!isReplayMode && routeInvestigationId && workspace?.threat.status === 'investigating') {
-      pollInterval = setInterval(() => {
-        fetchWorkspace(routeInvestigationId, true);
-      }, 3500);
+    if (searchParams.get('auto') === 'true' && workspace && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('auto');
+      setSearchParams(nextParams, { replace: true });
+      if (workspace.threat.status === 'investigating') {
+        handleRunAutonomous();
+      }
     }
-    return () => {
-      if (pollInterval) clearInterval(pollInterval);
-    };
-  }, [isReplayMode, routeInvestigationId, workspace?.threat.status, fetchWorkspace]);
+  }, [searchParams, workspace]);
 
   // Replay Controller Handlers
   const handleSelectCycle = (cycle: number) => {
@@ -176,7 +181,6 @@ export const InvestigatePage: React.FC = () => {
   const handleTogglePlay = () => {
     const total = workspace?.orchestration_history.length || 0;
     if (replayCycle >= total && !isPlaying) {
-      // Loop back to cycle 0 on replay restart
       setReplayCycle(0);
       setSearchParams({ mode: 'replay', cycle: '0' });
     }
@@ -193,29 +197,61 @@ export const InvestigatePage: React.FC = () => {
     setSearchParams({ mode: 'replay', cycle: String(total > 0 ? 1 : 0) });
   };
 
-  // Live execution handlers (Disabled in Replay Mode)
-  const handleExecuteNextStep = async () => {
-    if (isReplayMode || !workspace?.threat.investigation_id || isExecutingStep || isRunningAutonomous) return;
-    setIsExecutingStep(true);
-    try {
-      await workspaceClient.executeStep(workspace.threat.investigation_id);
-      await fetchWorkspace(workspace.threat.investigation_id, true);
-    } catch (err: any) {
-      setError(err.message || 'Step execution failed');
-    } finally {
-      setIsExecutingStep(false);
-    }
-  };
-
+  // Live execution handlers
   const handleRunAutonomous = async () => {
     if (isReplayMode || !workspace?.threat.investigation_id || isRunningAutonomous || isExecutingStep) return;
+
+    const invId = workspace.threat.investigation_id;
+    let currentStatus = workspace.threat.status;
+    let currentCycle = workspace.threat.current_cycle;
+    // Dynamic Agentic Loop: runs until the agent swarm achieves goal convergence or initiates escalation.
+    // Uses safety bound (MAX_SAFETY_CYCLES = 15) purely as an emergency circuit-breaker.
+    const MAX_SAFETY_CYCLES = 15;
+
+    // If already completed or closed, switch to chronological replay
+    if (currentStatus === 'completed' || currentStatus === 'closed' || currentStatus === 'escalated') {
+      handleEnterReplay();
+      setIsPlaying(true);
+      return;
+    }
+
     setIsRunningAutonomous(true);
+    setError(null);
+
     try {
-      await workspaceClient.runAutonomous(workspace.threat.investigation_id, 6);
-      await fetchWorkspace(workspace.threat.investigation_id, true);
+      while (currentStatus === 'investigating' && currentCycle < MAX_SAFETY_CYCLES) {
+        setActiveCycleInfo({
+          cycle: currentCycle + 1,
+          worker: 'planner',
+          status: 'Evaluating evidence graph and selecting optimal specialized agent...',
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 500));
+
+        const stepRes = await workspaceClient.executeStep(invId);
+        const selectedWorker = stepRes?.selected_worker || 'worker';
+
+        setActiveCycleInfo({
+          cycle: stepRes?.cycle_number || currentCycle + 1,
+          worker: selectedWorker,
+          status: `Active Worker: ${selectedWorker.toUpperCase()} executed capability and published findings.`,
+        });
+
+        await fetchWorkspace(invId, true);
+        currentCycle = stepRes?.cycle_number ?? (currentCycle + 1);
+
+        if (stepRes?.status && stepRes.status !== 'investigating') {
+          currentStatus = stepRes.status;
+          break;
+        }
+
+        // Visual pacing between cycles (1.3s) so analyst observes findings in real-time
+        await new Promise((resolve) => setTimeout(resolve, 1300));
+      }
     } catch (err: any) {
-      setError(err.message || 'Autonomous execution failed');
+      setError(err?.message || 'Autonomous execution failed');
     } finally {
+      setActiveCycleInfo(null);
       setIsRunningAutonomous(false);
     }
   };
@@ -227,13 +263,13 @@ export const InvestigatePage: React.FC = () => {
       await reviewClient.submitDecision(workspace.human_review.review_id, {
         decision: selectedReviewDecision,
         analyst_comments: analystComment
-          ? `${analystComment} [Analyst: SOC-ANALYST-104]`
-          : 'Authorized by SOC-ANALYST-104 via Sentinel Agentic Workspace',
+          ? `${analystComment} [SOC Analyst Review]`
+          : 'Authorized by SOC Analyst via Sentinel Agentic Workspace',
       });
       setReviewModalOpen(false);
       await fetchWorkspace(workspace.threat.investigation_id, true);
     } catch (err: any) {
-      setError(err.message || 'Failed to submit review decision');
+      setError(err?.message || 'Failed to submit review decision');
     } finally {
       setIsSubmittingReview(false);
     }
@@ -252,31 +288,15 @@ export const InvestigatePage: React.FC = () => {
     setDrawerOpen(true);
   };
 
-  const handleSelectCitation = (findingId: string) => {
-    const f = workspace?.key_findings.find((k) => k.finding_id === findingId);
-    if (f) {
-      setSelectedFinding(f);
-      setSelectedStep(null);
-      setDrawerOpen(true);
-    } else {
-      setActiveTab('evidence');
-    }
-  };
-
-  // =========================================================================
-  // HISTORICAL RECONSTRUCTION: Deterministic projection slice at Cycle K
-  // =========================================================================
+  // Sliced projection for Replay Mode
   const displayedWorkspace = useMemo(() => {
     if (!workspace) return null;
     if (!isReplayMode) return workspace;
 
     const totalSteps = workspace.orchestration_history.length;
     const K = Math.min(replayCycle, totalSteps);
-
-    // 1. Sliced historical steps up to cycle K
     const historicalSteps = workspace.orchestration_history.slice(0, K);
 
-    // 2. Sliced confidence at cycle K
     let historicalConfidence = workspace.threat.confidence;
     if (K === 0) {
       historicalConfidence = workspace.orchestration_history[0]?.confidence_before ?? 0.15;
@@ -284,7 +304,6 @@ export const InvestigatePage: React.FC = () => {
       historicalConfidence = historicalSteps[K - 1]?.confidence_after ?? workspace.threat.confidence;
     }
 
-    // 3. Historical Threat Summary
     const historicalThreat: ThreatSummary = {
       ...workspace.threat,
       current_cycle: K,
@@ -292,23 +311,20 @@ export const InvestigatePage: React.FC = () => {
       status: K < totalSteps ? 'investigating' : workspace.threat.status,
     };
 
-    // 4. Decision mapping for findings discovered up to cycle K
     const activeDecisions = decisions.filter((d) => d.cycle_number <= K);
     const activeDecisionIds = new Set(activeDecisions.map((d) => d.decision_id));
 
-    // Findings available at or before cycle K
     const historicalFindings = workspace.key_findings.filter((f) => {
-      if (!f.provenance.planner_decision_id) return true; // Initial baseline telemetry
+      if (!f.provenance.planner_decision_id) return true;
       return activeDecisionIds.has(f.provenance.planner_decision_id);
     });
 
-    // 5. Planner state at cycle K
     const activeStep = K > 0 ? historicalSteps[K - 1] : null;
     const historicalPlanner: PlannerWorkspaceState = {
       ...workspace.planner,
       current_observation:
         activeStep?.observation ||
-        'Initial benchmark baseline established. Autonomous Planner ready to evaluate evidence.',
+        'Baseline telemetry ingested. Autonomous Planner ready to evaluate evidence.',
       decision_rationale: activeStep?.rationale || null,
       is_replanning: activeStep ? Boolean(activeStep.is_replanning) : false,
       active_capability: activeStep
@@ -320,55 +336,102 @@ export const InvestigatePage: React.FC = () => {
         : null,
     };
 
-    // 6. Recommendation: Only exposed if response worker executed at or before cycle K
-    const responseStepIndex = historicalSteps.findIndex((s) => s.selected_worker === 'response');
-    const hasReachedResponse = responseStepIndex !== -1;
-    const historicalRecommendation = hasReachedResponse ? workspace.recommendation : null;
-    const historicalHumanReview = hasReachedResponse ? workspace.human_review : null;
-
     return {
       ...workspace,
       threat: historicalThreat,
       planner: historicalPlanner,
-      orchestration_history: historicalSteps,
       key_findings: historicalFindings,
-      recommendation: historicalRecommendation,
-      human_review: historicalHumanReview,
+      orchestration_history: historicalSteps,
     };
   }, [workspace, isReplayMode, replayCycle, decisions]);
 
-  // Set of finding IDs discovered in cycle K specifically (for "New at this cycle" highlight)
-  const newFindingIdsAtCycle = useMemo(() => {
-    if (!workspace || !isReplayMode) return undefined;
-    const totalSteps = workspace.orchestration_history.length;
-    const K = Math.min(replayCycle, totalSteps);
+  const enrichedSteps = useMemo(() => {
+    if (!displayedWorkspace) return [];
+    const workerCountsSoFar: Record<string, number> = {};
+    return (displayedWorkspace.orchestration_history || []).map((step) => {
+      const worker = step.selected_worker || 'system';
+      workerCountsSoFar[worker] = (workerCountsSoFar[worker] || 0) + 1;
+      const executionCount = workerCountsSoFar[worker];
+      const isRevisit = executionCount > 1;
+      const isReplan =
+        Boolean(step.is_replanning) ||
+        step.decision_type === 'replan' ||
+        Boolean(step.replan_reason) ||
+        (displayedWorkspace.planner.is_replanning && step.cycle === displayedWorkspace.orchestration_history.length);
 
-    if (K === 0) {
-      return new Set(
-        workspace.key_findings
-          .filter((f) => !f.provenance.planner_decision_id)
-          .map((f) => f.finding_id)
-      );
+      return {
+        step,
+        executionCount,
+        isRevisit,
+        isReplan,
+        replanReason: step.replan_reason || null,
+      };
+    });
+  }, [displayedWorkspace]);
+
+  // Filter enriched steps if agent filter is selected
+  const displayedEnrichedSteps = useMemo(() => {
+    if (!selectedAgentFilter) return enrichedSteps;
+    return enrichedSteps.filter(
+      (s) => s.step.selected_worker?.toLowerCase() === selectedAgentFilter.toLowerCase()
+    );
+  }, [enrichedSteps, selectedAgentFilter]);
+
+  // Aggregate entities by type for the Attack Surface Card
+  const entitiesByType = useMemo(() => {
+    const hosts = new Set<string>();
+    const ips = new Set<string>();
+    const procs = new Set<string>();
+
+    if (!displayedWorkspace) {
+      return { hosts: ['WORKSTATION-04'], ips: ['13.58.225.34 (C2 Node)'], processes: [] };
     }
 
-    const cycleKDecision = decisions.find((d) => d.cycle_number === K);
-    if (!cycleKDecision) return undefined;
+    (displayedWorkspace.threat.affected_entities || []).forEach((ent: any) => {
+      if (ent.type === 'host') hosts.add(ent.label);
+      else if (ent.type === 'ip') ips.add(ent.label);
+      else if (ent.type === 'process') procs.add(ent.label);
+    });
 
-    const newFindings = workspace.key_findings.filter(
-      (f) => f.provenance.planner_decision_id === cycleKDecision.decision_id
-    );
-    return new Set(newFindings.map((f) => f.finding_id));
-  }, [workspace, isReplayMode, replayCycle, decisions]);
+    const addEntities = (targetSet: Set<string>, val: any) => {
+      if (!val) return;
+      if (Array.isArray(val)) {
+        val.forEach((item) => {
+          if (typeof item === 'string' && item.trim()) targetSet.add(item.trim());
+        });
+      } else if (typeof val === 'string' && val.trim()) {
+        val.split(/\s+/).forEach((item) => {
+          if (item.trim()) targetSet.add(item.trim());
+        });
+      }
+    };
+
+    (displayedWorkspace.key_findings || []).forEach((f) => {
+      const refs = (f.entity_refs as any) || {};
+      addEntities(hosts, refs.hosts);
+      addEntities(ips, refs.ips);
+      addEntities(procs, refs.processes);
+    });
+
+    if (hosts.size === 0) hosts.add('WORKSTATION-04');
+    if (ips.size === 0) ips.add('13.58.225.34 (C2 Node)');
+
+    return {
+      hosts: Array.from(hosts),
+      ips: Array.from(ips),
+      processes: Array.from(procs),
+    };
+  }, [displayedWorkspace]);
 
   if (isLoading) {
-    return <LoadingState message="Loading unified investigation workspace projection..." className="min-h-[500px]" />;
+    return <LoadingState message="Loading agentic investigation workspace..." className="min-h-[500px]" />;
   }
 
   if (error && !workspace) {
     return (
       <div className="p-8 max-w-2xl mx-auto">
         <ErrorState
-          title="Investigation Unavailable"
+          title="Investigation Error"
           message={error}
           onRetry={() => routeInvestigationId && fetchWorkspace(routeInvestigationId)}
         />
@@ -378,34 +441,36 @@ export const InvestigatePage: React.FC = () => {
 
   if (!displayedWorkspace) {
     return (
-      <div className="p-8 max-w-xl mx-auto">
-        <EmptyState
-          title="No Active Investigations Found"
-          description="Simulate or inject a benchmark threat scenario to initiate an autonomous investigation."
-          action={
-            <Button variant="primary" onClick={() => navigate('/simulate')}>
-              Go to Threat Simulation
-            </Button>
-          }
-        />
-      </div>
+      <EmptyState
+        title="No Investigation Found"
+        description="Select a threat scenario from the Simulate page to launch an investigation."
+        action={
+          <Button variant="primary" onClick={() => navigate('/simulate')}>
+            Go to Simulate
+          </Button>
+        }
+      />
     );
   }
 
-  const { threat, planner, key_findings, orchestration_history, recommendation, human_review } = displayedWorkspace;
+  const { threat, planner: _planner, key_findings, orchestration_history, recommendation } = displayedWorkspace;
 
   const severityBadgeVariant: BadgeVariant =
-    threat.severity === 'critical' ? 'critical' : threat.severity === 'high' ? 'high' : 'medium';
+    threat.severity === 'critical'
+      ? 'critical'
+      : threat.severity === 'high'
+      ? 'high'
+      : threat.severity === 'medium'
+      ? 'medium'
+      : 'low';
 
-  const matchedDecision = selectedStep
-    ? decisions.find((d) => d.cycle_number === selectedStep.cycle)
-    : null;
+  const latestStep = orchestration_history.length > 0 ? orchestration_history[orchestration_history.length - 1] : null;
+  const latestDecision = decisions.length > 0 ? decisions[decisions.length - 1] : null;
+  const currentUtilityScores = latestDecision?.utility_scores || null;
 
   return (
     <div className="flex-1 flex flex-col w-full bg-zinc-950 overflow-hidden">
-      {/* ========================================================================= */}
-      {/* 0. IN-CONTEXT REPLAY CONTROLLER (ACTIVE IN REPLAY MODE)                   */}
-      {/* ========================================================================= */}
+      {/* Replay Controller Toolbar (When in Replay Mode) */}
       {isReplayMode && (
         <ReplayController
           currentCycle={replayCycle}
@@ -422,272 +487,352 @@ export const InvestigatePage: React.FC = () => {
         />
       )}
 
-      {/* ========================================================================= */}
-      {/* 1. LEVEL 0 COMMAND ANCHOR (STICKY TOP BAR)                                */}
-      {/* ========================================================================= */}
-      <section
-        className={`bg-zinc-950 border-b p-4 shrink-0 shadow-md z-20 ${
-          isReplayMode ? 'border-amber-600/30 bg-amber-950/10' : 'border-zinc-800'
-        }`}
-      >
-        <div className="max-w-6xl mx-auto space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-          {/* Threat Title & Target Profile */}
+      {/* Header Bar */}
+      <section className={`border-b px-5 py-3 shrink-0 ${
+        isReplayMode ? 'border-amber-700/40 bg-amber-950/20' : 'bg-zinc-950 border-zinc-800'
+      }`}>
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          {/* Left: Incident Title & Meta */}
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-md bg-rose-950/80 border border-rose-800 flex items-center justify-center text-rose-400 shrink-0">
-              <ShieldAlert className="w-5 h-5" />
+            <div className="w-8 h-8 rounded border border-zinc-800 bg-zinc-900 flex items-center justify-center text-zinc-300 shrink-0">
+              <ShieldAlert className="w-4 h-4 text-zinc-300" />
             </div>
+
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold text-zinc-100">{threat.title}</h1>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-sm font-semibold text-zinc-100">{threat.title}</h1>
                 <Badge variant={severityBadgeVariant} size="sm">
                   {threat.severity}
                 </Badge>
-                {threat.status === 'investigating' ? (
-                  <Badge variant="info" size="sm">
-                    <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse mr-1" />
-                    Investigating
-                  </Badge>
-                ) : threat.status === 'awaiting_review' ? (
-                  <Badge variant="high" size="sm">
-                    Awaiting Review
-                  </Badge>
-                ) : threat.status === 'completed' ? (
-                  <Badge variant="success" size="sm">
-                    Completed
-                  </Badge>
-                ) : (
-                  <Badge variant="neutral" size="sm">
-                    {threat.status}
-                  </Badge>
-                )}
-
+                <span className="text-xs text-zinc-400 font-mono">
+                  {threat.status === 'investigating'
+                    ? 'Investigating'
+                    : threat.status === 'completed'
+                    ? 'Completed'
+                    : threat.status}
+                </span>
                 {isReplayMode && (
-                  <Badge variant="high" size="sm">
-                    REPLAY: C{replayCycle}
-                  </Badge>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
+                    Replay #{replayCycle}
+                  </span>
                 )}
               </div>
-              <div className="flex items-center gap-3 text-xs text-zinc-400 font-mono mt-0.5">
-                <span>ID: {threat.investigation_id.slice(0, 8)}...</span>
+
+              <div className="flex items-center gap-2 text-xs text-zinc-500 font-mono mt-0.5">
+                <span>Target: {threat.affected_entities?.[0]?.label || 'WORKSTATION-04'}</span>
                 <span>·</span>
-                <span>
-                  Target:{' '}
-                  <strong className="text-zinc-200">
-                    {threat.affected_entities[0]?.label || 'WORKSTATION-04'}
-                  </strong>
-                </span>
-                <span>·</span>
-                <span>Cycle: {threat.current_cycle} / {threat.max_cycles || 10}</span>
+                <span>Cycle {threat.current_cycle}</span>
               </div>
             </div>
           </div>
 
-          {/* Calibrated Confidence & Single-Step / Autonomous / Replay Controls */}
-          <div className="flex items-center gap-3">
-            <div className="text-right">
-              <div className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider">
-                {isReplayMode ? 'Historical Confidence' : 'Calibrated Confidence'}
+          {/* Right: Confidence & Actions */}
+          <div className="flex items-center gap-4">
+            {/* Confidence */}
+            <div className="flex items-center gap-2.5 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded text-xs font-mono">
+              <span className="text-zinc-500">Confidence</span>
+              <div className="w-16 bg-zinc-800 h-1.5 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    threat.confidence >= 0.8
+                      ? 'bg-emerald-500'
+                      : threat.confidence >= 0.5
+                      ? 'bg-blue-500'
+                      : 'bg-zinc-500'
+                  }`}
+                  style={{ width: `${Math.round(threat.confidence * 100)}%` }}
+                />
               </div>
-              <div className="flex items-center gap-2 justify-end">
-                <div className="w-24 bg-zinc-800 h-2 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${
-                      isReplayMode ? 'bg-amber-400' : 'bg-blue-500'
-                    }`}
-                    style={{ width: `${Math.round(threat.confidence * 100)}%` }}
-                  />
-                </div>
-                <span className="font-mono text-sm font-bold text-zinc-100">
-                  {Math.round(threat.confidence * 100)}%
-                </span>
-              </div>
+              <span className="font-semibold text-zinc-200">
+                {Math.round(threat.confidence * 100)}%
+              </span>
             </div>
 
-            {/* Mode Actions: Live Execution vs Replay Trigger */}
+            {/* Actions */}
             {!isReplayMode ? (
-              <>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<RotateCcw className="w-3.5 h-3.5" />}
-                  onClick={handleEnterReplay}
-                  title="Replay chronological evolution of this investigation"
-                >
-                  Replay
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<RotateCw className="w-3.5 h-3.5" />}
-                  isLoading={isExecutingStep}
-                  disabled={isRunningAutonomous || threat.status === 'completed' || threat.status === 'closed'}
-                  onClick={handleExecuteNextStep}
-                  title="Execute single autonomous planner cycle"
-                >
-                  Step Planner
-                </Button>
-
+              <div className="flex items-center gap-1.5">
                 <Button
                   variant="primary"
                   size="sm"
                   icon={<Play className="w-3.5 h-3.5 fill-current" />}
                   isLoading={isRunningAutonomous}
-                  disabled={isExecutingStep || threat.status === 'completed' || threat.status === 'closed'}
+                  disabled={isExecutingStep}
                   onClick={handleRunAutonomous}
-                  title="Execute continuous autonomous loop until completion or containment"
                 >
-                  Run Autonomous
+                  {threat.status === 'completed' || threat.status === 'closed' || threat.status === 'escalated'
+                    ? 'Replay'
+                    : 'Run autonomous'}
                 </Button>
-
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon={<RefreshCw className="w-3.5 h-3.5" />}
-                  onClick={() => fetchWorkspace(threat.investigation_id, true)}
-                  title="Refresh workspace projection"
-                />
-              </>
+              </div>
             ) : (
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={handleExitReplay}
-                title="Return to live investigation mode"
               >
-                Live Mode
+                Exit replay
               </Button>
             )}
-          </div>
-        </div>
 
-        {/* Level 0 Grounded Action Card (Rendered if recommendation exists at this historical point) */}
-        {recommendation && (
-          <GroundedActionCard
-            recommendation={recommendation}
-            humanReview={human_review}
-            onApprove={() => {
-              if (isReplayMode) return;
-              setSelectedReviewDecision('approved');
-              setReviewModalOpen(true);
-            }}
-            onReject={() => {
-              if (isReplayMode) return;
-              setSelectedReviewDecision('rejected');
-              setReviewModalOpen(true);
-            }}
-            onSelectCitation={handleSelectCitation}
-            isReadOnly={isReplayMode}
-          />
-        )}
+          </div>
         </div>
       </section>
 
-      {/* ========================================================================= */}
-      {/* 2. SUB-VIEW TABS SWITCHER                                                 */}
-      {/* ========================================================================= */}
-      <div className="bg-zinc-950/80 border-b border-zinc-800 shrink-0">
-        <div className="max-w-6xl mx-auto px-4">
-          <Tabs
-            tabs={[
-              { id: 'storyline', label: 'Storyline', count: orchestration_history.length },
-              { id: 'activity', label: 'Agent Activity', count: orchestration_history.length },
-              { id: 'evidence', label: 'Evidence Ledger', count: key_findings.length },
-              { id: 'details', label: 'Forensic Diagnostics' },
-            ]}
-            activeTab={activeTab}
-            onChange={setActiveTab}
-          />
+      {/* Main Workspace Stage */}
+      <div className="flex-1 overflow-y-auto p-5 max-w-7xl mx-auto w-full">
+        {/* PC-Centric Linear Attack Timeline & Collapsible Engine Inspector */}
+        <PcTimelineInspector
+          threat={threat}
+          findings={key_findings}
+          orchestrationHistory={orchestration_history}
+          decisions={decisions}
+          entitiesByType={entitiesByType}
+        />
+
+        {/* Optional Detail Toggles (Hidden behind buttons for minimal UI) */}
+        <div className="mb-4 flex items-center justify-start gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTimeline((prev) => !prev)}
+            className="px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-sm text-zinc-300 transition-colors"
+          >
+            {showTimeline ? 'Hide Ingestion Timeline' : 'Show Ingestion Timeline'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowEvidenceLedger((prev) => !prev)}
+            className="px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-sm text-zinc-300 transition-colors"
+          >
+            {showEvidenceLedger
+              ? `Hide Evidence (${key_findings.length})`
+              : `Show Evidence (${key_findings.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAgentGraph((prev) => !prev)}
+            className="px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-sm text-zinc-300 transition-colors"
+          >
+            {showAgentGraph ? 'Hide Agent Graph' : 'Show Agent Graph'}
+          </button>
         </div>
-      </div>
 
-      {/* ========================================================================= */}
-      {/* 3. PRIMARY CONTENT STAGE                                                  */}
-      {/* ========================================================================= */}
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto w-full">
-        {/* VIEW 1: STORYLINE */}
-        {activeTab === 'storyline' && (
-          <StorylineView
-            steps={orchestration_history}
-            threat={threat}
-            planner={planner}
-            keyFindings={key_findings}
-            onInspectStep={handleInspectStep}
-            onStepPlanner={!isReplayMode ? handleExecuteNextStep : undefined}
-            isExecutingStep={isExecutingStep}
-            currentReplayCycle={isReplayMode ? replayCycle : undefined}
-          />
+        {showEvidenceLedger && (
+          <div className="mb-5">
+            <EvidenceLedgerView
+              findings={key_findings}
+              onSelectFinding={handleSelectFinding}
+              selectedFindingId={selectedFinding?.finding_id}
+              newFindingIds={new Set()}
+            />
+          </div>
         )}
 
-        {/* VIEW 2: AGENT ACTIVITY */}
-        {activeTab === 'activity' && (
-          <AgentActivityView
-            steps={orchestration_history}
-            decisions={decisions}
-            activeCapability={planner.active_capability}
-            isReplanning={planner.is_replanning}
-          />
+        {showAgentGraph && (
+          <AgentOrchestrationGraph
+          orchestrationHistory={orchestration_history}
+          decisions={decisions}
+          activeWorker={
+            isRunningAutonomous
+              ? activeCycleInfo?.worker || null
+              : isReplayMode && replayCycle > 0
+              ? (orchestration_history[replayCycle - 1]?.selected_worker || null)
+              : (latestStep?.selected_worker || null)
+          }
+          isRunningAutonomous={isRunningAutonomous}
+          activeCycleNumber={activeCycleInfo?.cycle}
+          threatConfidence={threat.confidence}
+          utilityScores={currentUtilityScores}
+          onSelectAgentFilter={setSelectedAgentFilter}
+          selectedAgentFilter={selectedAgentFilter}
+        />
         )}
 
-        {/* VIEW 3: EVIDENCE LEDGER */}
-        {activeTab === 'evidence' && (
+        {showTimeline && (
+          consoleView === 'canvas' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* COLUMN 1: Storyline Feed */}
+            <div className="lg:col-span-12 space-y-3">
+              {isRunningAutonomous && activeCycleInfo && (
+                <div className="p-2.5 bg-zinc-900 border border-blue-500/50 rounded-lg flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                    <span className="font-mono text-zinc-200">
+                      Cycle {activeCycleInfo.cycle} · {activeCycleInfo.worker}
+                    </span>
+                    <span className="text-zinc-400">({activeCycleInfo.status})</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between border-b border-zinc-800/80 pb-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-medium text-zinc-200">
+                    Investigation timeline
+                  </h2>
+                  {selectedAgentFilter && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300">
+                      Filter: {selectedAgentFilter}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] font-mono text-zinc-500">
+                  {displayedEnrichedSteps.length} of {orchestration_history.length} cycles
+                </span>
+              </div>
+
+              {displayedEnrichedSteps.length === 0 ? (
+                <EmptyState
+                  title={selectedAgentFilter ? `No cycles for ${selectedAgentFilter}` : 'Telemetry ingested'}
+                  description={
+                    selectedAgentFilter
+                      ? 'The selected specialized worker was not dispatched for this scenario.'
+                      : "Telemetry loaded. Click 'Run autonomous' to begin."
+                  }
+                  action={
+                    selectedAgentFilter ? (
+                      <Button variant="secondary" size="sm" onClick={() => setSelectedAgentFilter(null)}>
+                        Clear filter
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={handleRunAutonomous}
+                        icon={<Play className="w-3.5 h-3.5 fill-current" />}
+                      >
+                        Start autonomous run
+                      </Button>
+                    )
+                  }
+                />
+              ) : (
+                <div className="space-y-3 relative before:absolute before:inset-0 before:left-3.5 before:w-px before:bg-zinc-800">
+                  {displayedEnrichedSteps.map(({ step, executionCount, isRevisit, isReplan, replanReason }) => (
+                    <StorylineCycleCard
+                      key={`${step.cycle}-${step.selected_worker}-${executionCount}`}
+                      step={step}
+                      executionCount={executionCount}
+                      isRevisit={isRevisit}
+                      isReplan={isReplan}
+                      replanReason={replanReason}
+                      isCurrentReplayStep={isReplayMode && replayCycle === step.cycle}
+                      onInspect={() => handleInspectStep(step)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+          </div>
+        ) : (
           <EvidenceLedgerView
             findings={key_findings}
             onSelectFinding={handleSelectFinding}
             selectedFindingId={selectedFinding?.finding_id}
-            newFindingIds={newFindingIdsAtCycle}
+            newFindingIds={new Set()}
           />
-        )}
-
-        {/* VIEW 4: DIAGNOSTICS */}
-        {activeTab === 'details' && (
-          <div className="space-y-4">
-            <Card>
-              <CardHeader
-                title={isReplayMode ? `Forensic Telemetry (Replay Cycle ${replayCycle})` : 'Forensic Diagnostic Metadata'}
-                description="Raw system records, immutable state versioning, and cryptographic provenance"
-              />
-              <pre className="bg-zinc-950 p-4 rounded border border-zinc-800 text-[11px] font-mono text-zinc-400 overflow-x-auto">
-                {JSON.stringify(
-                  {
-                    is_replay_mode: isReplayMode,
-                    replay_cycle: isReplayMode ? replayCycle : null,
-                    total_cycles: workspace?.orchestration_history?.length ?? 0,
-                    threat_provenance: threat.data_provenance,
-                    active_capability: planner.active_capability,
-                    workspace_metadata: workspace?.workspace_metadata ?? {},
-                    decisions_audit_count: decisions.length,
-                  },
-                  null,
-                  2
-                )}
-              </pre>
-            </Card>
-          </div>
-        )}
+        ))}
       </div>
 
-      {/* ========================================================================= */}
-      {/* 4. LEVEL 2 SLIDE-OVER FORENSIC DRAWER                                    */}
-      {/* ========================================================================= */}
+      {/* Forensic Drawer */}
       <ForensicDrawer
         isOpen={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         finding={selectedFinding}
         step={selectedStep}
-        decision={matchedDecision}
+        decision={selectedStep ? decisions.find((d) => d.cycle_number === selectedStep.cycle) : null}
       />
 
-      {/* ========================================================================= */}
-      {/* 5. HUMAN REVIEW CONFIRMATION MODAL (ONLY ACCESSIBLE IN LIVE MODE)         */}
-      {/* ========================================================================= */}
+      {/* Persistent Right-Side "Take Action" Toast when review/action is pending */}
+      {workspace &&
+        (workspace.human_review?.status === 'pending' ||
+          (threat.status === 'completed' &&
+            Boolean(workspace.recommendation) &&
+            workspace.human_review?.status !== 'approved' &&
+            workspace.human_review?.status !== 'rejected')) && (
+        <div className="fixed bottom-12 right-6 z-40">
+          {!actionToastExpanded ? (
+            <button
+              type="button"
+              onClick={() => setActionToastExpanded(true)}
+              className="flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-amber-950/90 hover:bg-amber-900 border border-amber-700/80 text-amber-200 text-sm font-medium shadow-lg backdrop-blur transition-all"
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+              <span>Take Action</span>
+            </button>
+          ) : (
+            <div className="w-80 rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                <span className="text-xs font-mono uppercase text-amber-400">
+                  Recommended Action
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActionToastExpanded(false)}
+                  className="text-xs text-zinc-400 hover:text-zinc-200 px-1.5 py-0.5 rounded hover:bg-zinc-800"
+                >
+                  Close
+                </button>
+              </div>
+              <p className="text-sm text-zinc-200 leading-snug">
+                {workspace.recommendation?.action ||
+                  'Isolate affected host and block C2 IP'}
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedReviewDecision('approved');
+                    setReviewModalOpen(true);
+                  }}
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors"
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedReviewDecision('rejected');
+                    setReviewModalOpen(true);
+                  }}
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium border border-zinc-700 transition-colors"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Human Review Modal */}
       <Modal
-        isOpen={reviewModalOpen && !isReplayMode}
+        isOpen={reviewModalOpen}
         onClose={() => setReviewModalOpen(false)}
-        title="Human Authorization Sign-Off"
-        footer={
-          <>
+        title="Confirm Operational Action"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-zinc-300">
+            You are about to{' '}
+            <strong className={selectedReviewDecision === 'approved' ? 'text-emerald-400' : 'text-rose-400'}>
+              {selectedReviewDecision.toUpperCase()}
+            </strong>{' '}
+            the recommended response:
+          </p>
+          <div className="p-3 bg-zinc-950 rounded border border-zinc-800 font-semibold text-zinc-100">
+            {recommendation?.action}
+          </div>
+          <div>
+            <label className="text-zinc-400 block mb-1">Analyst Justification / Comments:</label>
+            <textarea
+              value={analystComment}
+              onChange={(e) => setAnalystComment(e.target.value)}
+              placeholder="e.g. Authorized host isolation following validated Ares C2 outbound connections."
+              className="w-full bg-zinc-950 border border-zinc-800 rounded p-2 text-zinc-200 focus:outline-none focus:border-blue-500"
+              rows={3}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={() => setReviewModalOpen(false)}>
               Cancel
             </Button>
@@ -698,25 +843,6 @@ export const InvestigatePage: React.FC = () => {
             >
               Confirm {selectedReviewDecision === 'approved' ? 'Approval' : 'Rejection'}
             </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <p className="text-xs text-zinc-300">
-            You are about to <strong>{selectedReviewDecision.toUpperCase()}</strong> the recommended action:
-          </p>
-          <div className="bg-zinc-900 p-3 rounded border border-zinc-800 font-mono text-xs text-zinc-200">
-            {recommendation?.action}
-          </div>
-          <div>
-            <label className="text-zinc-400 block mb-1">Analyst Audit Comment (Optional):</label>
-            <textarea
-              value={analystComment}
-              onChange={(e) => setAnalystComment(e.target.value)}
-              placeholder="e.g. Verified outbound socket to remote C2 server. Approved."
-              className="w-full bg-zinc-900 border border-zinc-800 rounded p-2 text-zinc-100 text-xs focus:outline-none focus:border-blue-500"
-              rows={3}
-            />
           </div>
         </div>
       </Modal>

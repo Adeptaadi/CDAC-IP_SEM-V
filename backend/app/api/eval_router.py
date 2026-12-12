@@ -64,7 +64,7 @@ def get_aggregate_summary(db: Session = Depends(get_db)):
 @eval_router.post("/run")
 def trigger_evaluation_run(
     scenario_id: Optional[str] = Query(None, description="Specific scenario ID (e.g. 'infiltration'), or omit for all"),
-    max_cycles: int = Query(6, ge=1, le=15, description="Max planning cycles per investigation"),
+    max_cycles: int = Query(6, ge=0, le=15, description="Max planning cycles per investigation (0 to seed baseline only)"),
     db: Session = Depends(get_db)
 ):
     """Executes a benchmark scenario or full suite through the real investigation engine and records metrics."""
@@ -132,7 +132,7 @@ def _format_legacy_response(results: List[ScenarioEvaluationResult], summary: Ag
 
 
 @legacy_eval_router.post("/run")
-def legacy_run_benchmark(max_cycles: int = Query(6, ge=1, le=15), db: Session = Depends(get_db)):
+def legacy_run_benchmark(max_cycles: int = Query(6, ge=0, le=15), db: Session = Depends(get_db)):
     """Runs evaluation benchmark suite and returns format expected by frontend BenchmarkTab."""
     try:
         results = evaluation_service_instance.evaluate_all(db=db, max_cycles=max_cycles)

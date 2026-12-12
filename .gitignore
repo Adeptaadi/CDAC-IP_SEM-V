@@ -45,6 +45,8 @@ postgres_data/
 *.sqlite3
 *.db
 evaluation_results.json
+datasets/raw/
+scratch/
 
 # IDE & OS
 .vscode/

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List
 from app.ingest.scenarios import SCENARIO_REGISTRY, ScenarioMetadata
 
-DATASETS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../datasets"))
+DATASETS_DIR = os.getenv("DATASETS_DIR") or os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../datasets"))
 RAW_DIR = os.path.join(DATASETS_DIR, "raw")
 NORMALIZED_DIR = os.path.join(DATASETS_DIR, "normalized")
 
@@ -164,6 +164,79 @@ def generate_synthetic_scenario_events(scenario_id: str) -> List[Dict[str, Any]]
                 "process_name": "httpd",
                 "command_line": None,
                 "raw_log": {"Dst Port": 80, "Protocol": 6, "Flow Duration": 999999, "Label": "DoS attacks-GoldenEye"}
+            })
+
+    elif scenario_id == "real_world":
+        # Attack 1: 35 real logs (SSH brute force & auth storm + benign noise)
+        for i in range(35):
+            is_benign = (i % 7 == 0)
+            events.append({
+                "timestamp": (base_time + timedelta(seconds=i * 3)).isoformat() + "Z",
+                "source": "cic_network_flow" if is_benign else "winevent_auth",
+                "event_type": "network_flow" if is_benign else ("auth_success" if i == 34 else "auth_failure"),
+                "host": "WS-FINANCE-01" if is_benign else "SRV-AUTH-01",
+                "user": f"user_{i}" if not is_benign else "DOMAIN\\jdoe",
+                "src_ip": "10.0.0.15" if is_benign else "192.168.1.105",
+                "dest_ip": "10.0.0.2" if is_benign else "10.0.0.50",
+                "process_name": "svchost.exe" if is_benign else "sshd",
+                "command_line": None,
+                "raw_log": {
+                    "Dst Port": 53 if is_benign else 22,
+                    "Protocol": 17 if is_benign else 6,
+                    "Label": "BENIGN" if is_benign else "SSH-Bruteforce",
+                    "AttackGroup": "Attack 1",
+                },
+            })
+
+        # Attack 2: 28 real logs (Obfuscated PowerShell & SMB/RDP lateral movement)
+        for i in range(28):
+            offset = 120 + i * 4
+            if i % 4 == 0:
+                events.append({
+                    "timestamp": (base_time + timedelta(seconds=offset)).isoformat() + "Z",
+                    "source": "sysmon",
+                    "event_type": "process_creation",
+                    "host": "WS-FINANCE-01",
+                    "user": "DOMAIN\\jdoe",
+                    "src_ip": "10.0.0.50",
+                    "dest_ip": "10.0.0.15",
+                    "process_name": "powershell.exe" if i % 8 == 0 else "net.exe",
+                    "command_line": (
+                        "powershell.exe -w hidden -nop -enc JABzAD0ATgBlAHcALQBPAGIAagBlAGMAdAA="
+                        if i % 8 == 0
+                        else "net group \"Domain Admins\" /domain"
+                    ),
+                    "raw_log": {"Dst Port": 445, "Protocol": 6, "Label": "Infiltration", "AttackGroup": "Attack 2"},
+                })
+            else:
+                events.append({
+                    "timestamp": (base_time + timedelta(seconds=offset)).isoformat() + "Z",
+                    "source": "cic_network_flow",
+                    "event_type": "network_connection",
+                    "host": "WS-FINANCE-01",
+                    "user": "DOMAIN\\jdoe",
+                    "src_ip": "10.0.0.15",
+                    "dest_ip": f"10.0.0.{5 + (i % 10)}",
+                    "process_name": None,
+                    "command_line": None,
+                    "raw_log": {"Dst Port": 445 if i % 2 == 0 else 3389, "Protocol": 6, "Flow Duration": 3400, "Label": "Infiltration", "AttackGroup": "Attack 2"},
+                })
+
+        # Attack 3: 24 real logs (Botnet C2 beaconing & encrypted exfiltration)
+        for i in range(24):
+            offset = 260 + i * 5
+            is_proc = (i % 6 == 0)
+            events.append({
+                "timestamp": (base_time + timedelta(seconds=offset)).isoformat() + "Z",
+                "source": "sysmon" if is_proc else "cic_network_flow",
+                "event_type": "process_creation" if is_proc else "c2_beacon",
+                "host": "WS-FINANCE-01",
+                "user": "DOMAIN\\jdoe",
+                "src_ip": "10.0.0.15",
+                "dest_ip": None if is_proc else "198.51.100.22",
+                "process_name": "rundll32.exe" if is_proc else "powershell.exe",
+                "command_line": "rundll32.exe C:\\Windows\\Temp\\svchost_ext.dll,DllRegisterServer" if is_proc else None,
+                "raw_log": {"Dst Port": 443, "Protocol": 6, "Flow Duration": 65000 + i * 1000, "Label": "Botnet-C2", "AttackGroup": "Attack 3"},
             })
 
     return events

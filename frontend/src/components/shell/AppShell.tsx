@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 import { ActivityBar } from './ActivityBar';
 import { GlobalStatusBar } from './GlobalStatusBar';
 import { systemClient } from '../../api/systemClient';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 
 export const AppShell: React.FC = () => {
   const [isBackendHealthy, setIsBackendHealthy] = useState<boolean>(true);
@@ -38,7 +39,9 @@ export const AppShell: React.FC = () => {
         <ActivityBar isBackendHealthy={isBackendHealthy} />
 
         <main className="flex-1 bg-zinc-950 overflow-y-auto relative flex flex-col">
-          <Outlet />
+          <ErrorBoundary fallbackTitle="Workspace Interface Error">
+            <Outlet />
+          </ErrorBoundary>
         </main>
       </div>
 

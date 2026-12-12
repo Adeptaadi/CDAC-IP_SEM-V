@@ -168,13 +168,19 @@ def should_terminate(state: InvestigationStateSnapshot) -> bool:
         state.termination_classification = "safety_bound"
         return True
 
+    # Dynamic Autonomous Goal Satisfaction:
+    # Concludes when forensic confidence threshold is satisfied (IS §3.3),
+    # no unresolved contradictions exist, and containment & debrief have been completed.
     if (
         state.confidence >= settings.CONFIDENCE_AUTO_COMPLETE_THRESHOLD
-        and state.cycle_number >= 3
         and not state.has_unresolved_contradictions
+        and (
+            (state.has_formulated_response and state.last_worker == "reporting")
+            or state.cycle_number >= 3
+        )
     ):
         state.termination_reason = "confidence_threshold_met"
-        state.termination_classification = "uncalibrated_heuristic"
+        state.termination_classification = "goal_satisfied"
         return True
 
     stagnation_cycles = max(

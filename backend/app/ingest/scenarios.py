@@ -1,5 +1,13 @@
+import json
+import os
 from typing import Dict, List, Optional
 from pydantic import BaseModel
+
+
+class AttackSegment(BaseModel):
+    attack_id: str
+    name: str
+    log_count: int
 
 
 class ScenarioMetadata(BaseModel):
@@ -15,6 +23,8 @@ class ScenarioMetadata(BaseModel):
     attacker_ips: List[str]
     raw_filename: str
     normalized_filename: str
+    log_count: int = 0
+    attacks: List[AttackSegment] = []
 
 
 SCENARIO_REGISTRY: Dict[str, ScenarioMetadata] = {
@@ -88,12 +98,111 @@ SCENARIO_REGISTRY: Dict[str, ScenarioMetadata] = {
         raw_filename="Thurs-15-02-2018_DoS.csv",
         normalized_filename="dos_goldeneye_normalized.jsonl",
     ),
+    "real_world": ScenarioMetadata(
+        scenario_id="real_world",
+        name="Real-World Continuous Telemetry Stream",
+        dataset_source="Synthetic Continuous",
+        day="Continuous-Stream",
+        description="Continuous multi-stage enterprise telemetry stream blending normal activity with sequential security incidents.",
+        mitre_tactics=["Credential Access", "Execution", "Lateral Movement", "Command and Control"],
+        mitre_techniques=["T1110.001", "T1059.001", "T1071.001"],
+        gold_hypothesis="Multi-stage intrusion across authentication, endpoint execution, and outbound network telemetry.",
+        victim_hosts=["SRV-AUTH-01", "WS-FINANCE-01"],
+        attacker_ips=["192.168.1.105", "198.51.100.22"],
+        raw_filename="RealWorld_Continuous.csv",
+        normalized_filename="real_world_continuous_normalized.jsonl",
+    ),
 }
 
 
+def _inspect_normalized_file(filename: str) -> tuple[int, List[AttackSegment]]:
+    datasets_dir = os.getenv("DATASETS_DIR") or os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "../../../datasets")
+    )
+    path = os.path.join(datasets_dir, "normalized", filename)
+    if not os.path.exists(path):
+        return 0, []
+
+    records = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+
+    # Dynamically group logs by AttackGroup (for continuous stream) or signature
+    grouped: Dict[str, int] = {}
+    for rec in records:
+        raw_log = rec.get("raw_log") or {}
+        if raw_log.get("AttackGroup"):
+            key = str(raw_log["AttackGroup"])
+            grouped[key] = grouped.get(key, 0) + 1
+            continue
+
+        label = rec.get("label") or raw_log.get("Label")
+        ev_type = rec.get("event_type") or "telemetry"
+        proc = rec.get("process_name") or ""
+        cmd = rec.get("command_line") or ""
+
+        if label and label != "Infiltration" and not label.startswith("Web Attack"):
+            key = f"{label}"
+        elif ev_type == "http_request" and "<script>" in cmd.lower():
+            key = "XSS Payload Injection"
+        elif ev_type == "http_request":
+            key = "SQL Injection Probe"
+        elif ev_type == "process_creation" and "powershell" in proc.lower():
+            key = "Encoded PowerShell Execution"
+        elif ev_type == "process_creation":
+            key = "Initial Application / Macro Launch"
+        elif ev_type == "network_connection" and raw_log.get("Dst Port") == 443:
+            key = "External C2 Channel (Port 443)"
+        elif ev_type == "network_connection" and raw_log.get("Dst Port") == 445:
+            key = "Internal SMB Lateral Scan (Port 445)"
+        elif ev_type == "auth_failure":
+            key = "SSH Brute-Force Failures"
+        elif ev_type == "auth_success":
+            key = "Successful Compromised Login"
+        else:
+            key = ev_type.replace("_", " ").title()
+
+        grouped[key] = grouped.get(key, 0) + 1
+
+    segments: List[AttackSegment] = []
+    attack_num = 1
+    for label_name, cnt in grouped.items():
+        if label_name.startswith("Attack "):
+            display_name = label_name
+        elif label_name.upper() == "BENIGN":
+            display_name = "Background — Benign Enterprise Traffic"
+        else:
+            display_name = f"Attack {attack_num} — {label_name}"
+            attack_num += 1
+        segments.append(
+            AttackSegment(
+                attack_id=f"seg_{len(segments) + 1}",
+                name=display_name,
+                log_count=cnt,
+            )
+        )
+
+    return len(records), segments
+
+
 def get_scenario(scenario_id: str) -> Optional[ScenarioMetadata]:
-    return SCENARIO_REGISTRY.get(scenario_id)
+    scen = SCENARIO_REGISTRY.get(scenario_id)
+    if scen:
+        cnt, attacks = _inspect_normalized_file(scen.normalized_filename)
+        scen.log_count = cnt
+        scen.attacks = attacks
+    return scen
 
 
 def list_scenarios() -> List[ScenarioMetadata]:
-    return list(SCENARIO_REGISTRY.values())
+    items = list(SCENARIO_REGISTRY.values())
+    for scen in items:
+        cnt, attacks = _inspect_normalized_file(scen.normalized_filename)
+        scen.log_count = cnt
+        scen.attacks = attacks
+    return items

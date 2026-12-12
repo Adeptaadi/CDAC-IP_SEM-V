@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.agents/
+scratch/
+chroma_data/
+*.db
+*.sqlite3
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+.env.local

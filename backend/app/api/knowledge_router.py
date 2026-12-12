@@ -15,6 +15,11 @@ from app.knowledge import (
     UntrustedSourceError,
     PromptInjectionDetectedError,
 )
+from app.knowledge.seed_data import (
+    MITRE_TECHNIQUES_SEED,
+    RESPONSE_PLAYBOOKS_SEED,
+    HISTORICAL_CASES_SEED,
+)
 
 knowledge_router = APIRouter(prefix="/api/knowledge", tags=["RAG Knowledge Layer"])
 
@@ -96,3 +101,13 @@ def get_knowledge_stats():
         historical_cases_count=hist,
         total_vectors=mitre + playbooks + hist,
     )
+
+
+@knowledge_router.get("/catalog")
+def get_knowledge_catalog():
+    """Returns curated threat knowledge catalog including MITRE techniques, playbooks, and historical cases."""
+    return {
+        "mitre_techniques": MITRE_TECHNIQUES_SEED,
+        "playbooks": RESPONSE_PLAYBOOKS_SEED,
+        "historical_cases": HISTORICAL_CASES_SEED,
+    }

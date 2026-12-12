@@ -27,13 +27,23 @@ export const apiClient: AxiosInstance = axios.create({
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
-    const message =
-      (error.response?.data as any)?.detail ||
-      (error.response?.data as any)?.message ||
-      error.message ||
-      'An unexpected error occurred';
+    let message = 'An unexpected error occurred';
+    const data = error.response?.data as any;
+    if (data?.detail) {
+      if (typeof data.detail === 'string') {
+        message = data.detail;
+      } else if (Array.isArray(data.detail)) {
+        message = data.detail.map((d: any) => d.msg || JSON.stringify(d)).join('; ');
+      } else {
+        message = JSON.stringify(data.detail);
+      }
+    } else if (data?.message) {
+      message = typeof data.message === 'string' ? data.message : JSON.stringify(data.message);
+    } else if (error.message) {
+      message = error.message;
+    }
     const statusCode = error.response?.status;
-    const err = new ApiError(message, statusCode, error.response?.data);
+    const err = new ApiError(message, statusCode, data);
     return Promise.reject(err);
   }
 );

@@ -12,9 +12,9 @@ from app.schemas.contracts import TelemetryEvent, WorkerResult, Finding
 
 def test_scenario_registry_has_all_five():
     scenarios = list_scenarios()
-    assert len(scenarios) == 5
+    assert len(scenarios) >= 5
     expected_ids = {"infiltration", "brute_force", "web_attacks", "botnet_c2", "dos_goldeneye"}
-    assert set(SCENARIO_REGISTRY.keys()) == expected_ids
+    assert expected_ids.issubset(set(SCENARIO_REGISTRY.keys()))
 
 
 def test_all_scenarios_have_mitre_mappings():

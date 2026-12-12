@@ -58,23 +58,23 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - ENVIRONMENT=${ENVIRONMENT:-production}
       - DATABASE_URL=${DATABASE_URL:-postgresql://sentinel_dev:sentinel_secure_pass@db:5432/sentinel}
       - REDIS_URL=${REDIS_URL:-redis://cache:6379/0}
       - OLLAMA_HOST=${OLLAMA_HOST:-http://host.docker.internal:11434}
       - CHROMA_PERSIST_DIR=/app/chroma_data
+      - DATASETS_DIR=/app/datasets
       - SECRET_KEY=${SECRET_KEY:-sentinel_dev_secret_key_change_in_production_32bytes!}
     volumes:
-      - ./backend:/app
       - chroma_data:/app/chroma_data
-      - ./datasets:/app/datasets
+      - ./datasets:/app/datasets:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
       - sentinel-net
 
   # ============================================================================
-  # Frontend Web Interface: React / Vite
+  # Frontend Web Interface: React / Vite served via Nginx (Port 3000)
   # ============================================================================
   frontend:
     build:
@@ -86,11 +86,6 @@ services:
       - backend
     ports:
       - "3000:3000"
-    environment:
-      - VITE_API_URL=${VITE_API_URL:-http://localhost:8000}
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
     networks:
       - sentinel-net
 
