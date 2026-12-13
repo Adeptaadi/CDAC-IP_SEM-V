@@ -65,12 +65,15 @@ def get_aggregate_summary(db: Session = Depends(get_db)):
 def trigger_evaluation_run(
     scenario_id: Optional[str] = Query(None, description="Specific scenario ID (e.g. 'infiltration'), or omit for all"),
     max_cycles: int = Query(6, ge=0, le=15, description="Max planning cycles per investigation (0 to seed baseline only)"),
+    attack_group: Optional[str] = Query(None, description="Optional attack segment filter (e.g. 'Attack 1')"),
     db: Session = Depends(get_db)
 ):
     """Executes a benchmark scenario or full suite through the real investigation engine and records metrics."""
     try:
         if scenario_id:
-            result = evaluation_service_instance.evaluate_scenario(scenario_id, db=db, max_cycles=max_cycles)
+            result = evaluation_service_instance.evaluate_scenario(
+                scenario_id, db=db, max_cycles=max_cycles, attack_group=attack_group
+            )
             return {
                 "status": "completed",
                 "evaluated_scenarios": 1,

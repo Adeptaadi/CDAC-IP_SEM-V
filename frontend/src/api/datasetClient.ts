@@ -1,5 +1,5 @@
 import { request } from './client';
-import { ScenarioMetadata, ReplayStatus } from '../types/dataset';
+import { ScenarioMetadata, ReplayStatus, StreamStatus } from '../types/dataset';
 
 export const datasetClient = {
   /**
@@ -100,6 +100,54 @@ export const datasetClient = {
     return request<ReplayStatus>({
       method: 'GET',
       url: '/api/dataset/replay/status',
+    });
+  },
+
+  startStream: (
+    scenarioId: string,
+    attackGroup?: string,
+    intervalMs: number = 350,
+    batchSize: number = 1,
+    autoRunAgents: boolean = false
+  ): Promise<StreamStatus> => {
+    return request<StreamStatus>({
+      method: 'POST',
+      url: '/api/dataset/stream/start',
+      data: {
+        scenario_id: scenarioId,
+        attack_group: attackGroup || null,
+        interval_ms: intervalMs,
+        batch_size: batchSize,
+        auto_run_agents: autoRunAgents,
+      },
+    });
+  },
+
+  getStreamStatus: (investigationId: string): Promise<StreamStatus> => {
+    return request<StreamStatus>({
+      method: 'GET',
+      url: `/api/dataset/stream/${investigationId}/status`,
+    });
+  },
+
+  pauseStream: (investigationId: string): Promise<StreamStatus> => {
+    return request<StreamStatus>({
+      method: 'POST',
+      url: `/api/dataset/stream/${investigationId}/pause`,
+    });
+  },
+
+  resumeStream: (investigationId: string): Promise<StreamStatus> => {
+    return request<StreamStatus>({
+      method: 'POST',
+      url: `/api/dataset/stream/${investigationId}/resume`,
+    });
+  },
+
+  cancelStream: (investigationId: string): Promise<StreamStatus> => {
+    return request<StreamStatus>({
+      method: 'POST',
+      url: `/api/dataset/stream/${investigationId}/cancel`,
     });
   },
 };

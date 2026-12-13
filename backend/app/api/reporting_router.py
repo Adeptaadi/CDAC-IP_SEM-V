@@ -11,6 +11,8 @@ from app.reporting import (
     IncidentReportPayload,
     ReportValidationResult,
 )
+from app.llm.client import llm_client
+from app.llm.prompts import SYSTEM_PROMPT_FORENSIC_REPORTER
 
 reporting_router = APIRouter(prefix="/api/reports", tags=["Investigation Reporting"])
 
@@ -80,7 +82,27 @@ def revise_report_section(
     before_text = target_section.content
     instruction_lower = payload.instruction.lower()
 
-    if "shorten" in instruction_lower or "concise" in instruction_lower or "brief" in instruction_lower:
+    if llm_client.is_available():
+        revise_prompt = (
+            f"Revise ONLY the following '{target_section.title}' section of an incident report "
+            f"according to the analyst instruction.\n\n"
+            f"[ANALYST INSTRUCTION]\n{payload.instruction}\n\n"
+            f"[ORIGINAL SECTION TEXT]\n{before_text}\n\n"
+            f"Return only the revised section text, preserving all factual indicators and evidence."
+        )
+        candidate_text = llm_client.generate_completion(
+            prompt=revise_prompt,
+            system=SYSTEM_PROMPT_FORENSIC_REPORTER,
+            temperature=0.1,
+        )
+        if candidate_text and not candidate_text.startswith("[Offline AI Summary]"):
+            after_text = candidate_text
+        elif "shorten" in instruction_lower or "concise" in instruction_lower or "brief" in instruction_lower:
+            sentences = [s.strip() for s in before_text.split(".") if s.strip()]
+            after_text = ". ".join(sentences[:2]) + ("." if sentences else "")
+        else:
+            after_text = f"{before_text}\n\n[Analyst Revision Applied: {payload.instruction}]"
+    elif "shorten" in instruction_lower or "concise" in instruction_lower or "brief" in instruction_lower:
         sentences = [s.strip() for s in before_text.split(".") if s.strip()]
         after_text = ". ".join(sentences[:2]) + ("." if sentences else "")
     else:

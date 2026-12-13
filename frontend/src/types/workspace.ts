@@ -76,6 +76,13 @@ export interface KeyFinding {
   provenance: FindingProvenance;
 }
 
+export interface AgentBriefing {
+  what_happened: string;
+  what_we_did: string;
+  metrics_and_result: string;
+  next_step: string;
+}
+
 export interface OrchestrationStep {
   cycle: number;
   decision_type: string;
@@ -89,6 +96,9 @@ export interface OrchestrationStep {
   confidence_delta?: number | null;
   latency_ms?: number | null;
   evidence_count_gained?: number | null;
+  llm_token_usage?: number | null;
+  produced_findings?: string[];
+  briefing?: AgentBriefing | null;
   status: StepStatus;
   created_at: string;
   candidate_utilities?: Record<string, number> | null;
@@ -195,6 +205,7 @@ export interface PlannerDecisionRecord {
   novel_evidence_count?: number | null;
   duplicate_evidence_count?: number | null;
   latency_ms?: number | null;
+  llm_token_usage?: number | null;
   knowledge_need: string;
   confidence_before: number;
   confidence_after: number;

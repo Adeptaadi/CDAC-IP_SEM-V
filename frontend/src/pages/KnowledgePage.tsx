@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Search,
   RefreshCw,
@@ -6,6 +7,11 @@ import {
   CheckCircle2,
   Database,
   ArrowRight,
+  BookOpen,
+  ShieldAlert,
+  Terminal,
+  ShieldCheck,
+  Play,
 } from 'lucide-react';
 import { systemClient } from '../api/systemClient';
 import { KnowledgeStats } from '../types/system';
@@ -16,13 +22,18 @@ import { Modal } from '../components/ui/Modal';
 import { LoadingState } from '../components/ui/States';
 
 export const KnowledgePage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const [stats, setStats] = useState<KnowledgeStats | null>(null);
-  const [activeTab, setActiveTab] = useState<'mitre' | 'playbooks' | 'learning' | 'search'>('mitre');
+  const [activeTab, setActiveTab] = useState<'guides' | 'mitre' | 'playbooks' | 'learning' | 'search'>('guides');
   const [catalog, setCatalog] = useState<{
+    attack_guides?: any[];
     mitre_techniques: any[];
     playbooks: any[];
     historical_cases: any[];
   } | null>(null);
+  const [guideFilter, setGuideFilter] = useState<string>('');
+  const [selectedGuide, setSelectedGuide] = useState<any | null>(null);
 
   // Search State
   const [query, setQuery] = useState<string>('');
@@ -64,6 +75,26 @@ export const KnowledgePage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    const attackParam = searchParams.get('attack');
+    const qParam = searchParams.get('q');
+    if (attackParam) {
+      setActiveTab('guides');
+      const guides = catalog?.attack_guides || [];
+      const matched = guides.find(
+        (g: any) => g.id === attackParam || g.scenario_id === attackParam
+      );
+      if (matched) {
+        setSelectedGuide(matched);
+      }
+      return;
+    }
+    if (qParam && qParam.trim()) {
+      setQuery(qParam);
+      executeQuery(qParam);
+    }
+  }, [searchParams, catalog]);
 
   const handleSeedKnowledge = async () => {
     setIsSeeding(true);
@@ -225,11 +256,23 @@ export const KnowledgePage: React.FC = () => {
       ) : null}
 
       {/* Tabs */}
-      <div className="border-b border-zinc-800 flex items-center gap-1 text-xs font-mono">
+      <div className="border-b border-zinc-800 flex items-center gap-1 overflow-x-auto text-xs font-mono">
+        <button
+          type="button"
+          onClick={() => setActiveTab('guides')}
+          className={`px-3 py-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'guides'
+              ? 'border-cyan-400 text-zinc-100 font-medium'
+              : 'border-transparent text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Attack Guides ({catalog?.attack_guides?.length || 6})
+        </button>
+
         <button
           type="button"
           onClick={() => setActiveTab('mitre')}
-          className={`px-3 py-2 border-b-2 transition-colors ${
+          className={`px-3 py-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'mitre'
               ? 'border-zinc-300 text-zinc-100 font-medium'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -241,7 +284,7 @@ export const KnowledgePage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('playbooks')}
-          className={`px-3 py-2 border-b-2 transition-colors ${
+          className={`px-3 py-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'playbooks'
               ? 'border-zinc-300 text-zinc-100 font-medium'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -253,7 +296,7 @@ export const KnowledgePage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('learning')}
-          className={`px-3 py-2 border-b-2 transition-colors ${
+          className={`px-3 py-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'learning'
               ? 'border-zinc-300 text-zinc-100 font-medium'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -265,7 +308,7 @@ export const KnowledgePage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('search')}
-          className={`px-3 py-2 border-b-2 transition-colors ${
+          className={`px-3 py-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'search'
               ? 'border-zinc-300 text-zinc-100 font-medium'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -274,6 +317,175 @@ export const KnowledgePage: React.FC = () => {
           Vector search
         </button>
       </div>
+
+      {/* ========================================================================= */}
+      {/* TAB 0: DEDICATED ATTACK LEARNING GUIDES                                   */}
+      {/* ========================================================================= */}
+      {activeTab === 'guides' && (() => {
+        const allGuides = catalog?.attack_guides || [];
+        const focusedAttackId = searchParams.get('attack');
+        const filteredGuides = allGuides.filter((g: any) => {
+          if (!guideFilter.trim()) return true;
+          const q = guideFilter.toLowerCase();
+          return (
+            g.title?.toLowerCase().includes(q) ||
+            g.category_label?.toLowerCase().includes(q) ||
+            g.summary?.toLowerCase().includes(q) ||
+            (g.mitre_techniques || []).some((t: string) => t.toLowerCase().includes(q))
+          );
+        });
+
+        const openMitreById = (techId: string) => {
+          const found = (catalog?.mitre_techniques || []).find(
+            (m: any) => m.technique_id === techId
+          );
+          if (found) setSelectedMitre(found);
+        };
+
+        return (
+          <div className="space-y-4">
+            {/* Filter bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-zinc-400">
+                Learn how each attack unfolds, which log indicators to look for, and how Project Sentinel contains it.
+              </p>
+              <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <input
+                  type="text"
+                  value={guideFilter}
+                  onChange={(e) => setGuideFilter(e.target.value)}
+                  placeholder="Filter attacks or MITRE ID..."
+                  className="w-full bg-transparent focus:outline-none text-zinc-200 placeholder:text-zinc-600 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredGuides.map((guide: any) => {
+                const isFocused =
+                  Boolean(focusedAttackId) &&
+                  (guide.id === focusedAttackId || guide.scenario_id === focusedAttackId);
+                const sevVariant =
+                  guide.severity === 'critical'
+                    ? 'critical'
+                    : guide.severity === 'high'
+                    ? 'high'
+                    : 'medium';
+
+                return (
+                  <div
+                    key={guide.id}
+                    className={`p-4 rounded-xl border transition-all flex flex-col justify-between space-y-3 ${
+                      isFocused
+                        ? 'bg-cyan-950/20 border-cyan-500/70'
+                        : 'bg-zinc-900/60 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">
+                            {guide.category_label}
+                          </span>
+                          <h3 className="text-sm font-semibold text-zinc-100 mt-0.5">
+                            {guide.title}
+                          </h3>
+                        </div>
+                        <Badge variant={sevVariant} size="sm">
+                          {guide.severity}
+                        </Badge>
+                      </div>
+
+                      <p className="text-xs text-zinc-300 leading-relaxed">
+                        {guide.summary}
+                      </p>
+
+                      {/* Kill-Chain Stages */}
+                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3 space-y-1.5">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                          <ShieldAlert className="w-3 h-3 text-rose-400" />
+                          How the Attack Unfolds
+                        </span>
+                        <ul className="space-y-1 text-xs text-zinc-300">
+                          {(guide.kill_chain || []).map((stage: string, sIdx: number) => (
+                            <li key={sIdx} className="leading-snug">
+                              {stage}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      {/* Key Telemetry Indicators */}
+                      <div className="space-y-1">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                          <Terminal className="w-3 h-3 text-amber-400" />
+                          Key Telemetry Clues
+                        </span>
+                        <ul className="space-y-1 text-[11px] font-mono text-zinc-400">
+                          {(guide.telemetry_indicators || []).slice(0, 2).map((ind: string, iIdx: number) => (
+                            <li key={iIdx} className="truncate">
+                              • {ind}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      {/* Clickable MITRE Badges */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(guide.mitre_techniques || []).map((tech: string) => (
+                          <button
+                            key={tech}
+                            type="button"
+                            onClick={() => openMitreById(tech)}
+                            className="text-[11px] font-mono px-2 py-0.5 rounded bg-blue-950/70 text-blue-300 border border-blue-800/70 hover:border-blue-500 transition-colors"
+                          >
+                            {tech}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Card Footer Actions */}
+                    <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedGuide(guide)}
+                        className="inline-flex items-center gap-1.5 text-cyan-400 hover:text-cyan-300 font-medium transition-colors"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Read full guide</span>
+                      </button>
+
+                      <div className="flex items-center gap-3 font-mono text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const qText = `${guide.title} ${(guide.mitre_techniques || []).join(' ')}`;
+                            setQuery(qText);
+                            executeQuery(qText);
+                          }}
+                          className="text-zinc-400 hover:text-zinc-200 transition-colors"
+                        >
+                          Search RAG
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/simulate?scenario=${guide.scenario_id}`)}
+                          className="text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors"
+                        >
+                          <Play className="w-3 h-3" />
+                          Simulate
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ========================================================================= */}
       {/* TAB 1: MITRE ATT&CK MATRIX                                                */}
@@ -485,6 +697,114 @@ export const KnowledgePage: React.FC = () => {
           </Card>
         </div>
       )}
+
+      {/* Attack Learning Guide Modal */}
+      {selectedGuide && (() => {
+        const linkedPlaybook = (catalog?.playbooks || []).find(
+          (pb: any) => pb.id === selectedGuide.playbook_id
+        );
+        return (
+          <Modal
+            isOpen={Boolean(selectedGuide)}
+            onClose={() => {
+              setSelectedGuide(null);
+              if (searchParams.get('attack')) {
+                const next = new URLSearchParams(searchParams);
+                next.delete('attack');
+                setSearchParams(next, { replace: true });
+              }
+            }}
+            title={`Attack Guide: ${selectedGuide.title}`}
+          >
+            <div className="space-y-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-zinc-400">{selectedGuide.category_label}</span>
+                <Badge
+                  variant={
+                    selectedGuide.severity === 'critical'
+                      ? 'critical'
+                      : selectedGuide.severity === 'high'
+                      ? 'high'
+                      : 'medium'
+                  }
+                >
+                  {selectedGuide.severity}
+                </Badge>
+              </div>
+
+              <p className="text-zinc-200 leading-relaxed bg-zinc-950 p-3 rounded-lg border border-zinc-800">
+                {selectedGuide.summary}
+              </p>
+
+              <div>
+                <span className="text-[10px] font-mono text-zinc-500 uppercase block mb-1.5">
+                  Kill-Chain Progression
+                </span>
+                <ul className="space-y-1.5 bg-zinc-950 p-3 rounded-lg border border-zinc-800 text-zinc-300">
+                  {(selectedGuide.kill_chain || []).map((step: string, idx: number) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div>
+                <span className="text-[10px] font-mono text-zinc-500 uppercase block mb-1.5">
+                  Telemetry & Log Indicators
+                </span>
+                <ul className="space-y-1 bg-amber-950/15 p-3 rounded-lg border border-amber-800/40 font-mono text-amber-200">
+                  {(selectedGuide.telemetry_indicators || []).map((ind: string, idx: number) => (
+                    <li key={idx}>• {ind}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div>
+                <span className="text-[10px] font-mono text-zinc-500 uppercase block mb-1.5">
+                  Defense & Containment ({linkedPlaybook ? linkedPlaybook.name : 'Recommended Controls'})
+                </span>
+                <ul className="space-y-1.5 bg-emerald-950/15 p-3 rounded-lg border border-emerald-800/40 text-emerald-200">
+                  {(selectedGuide.key_defenses || []).map((def: string, idx: number) => (
+                    <li key={idx} className="flex items-start gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>{def}</span>
+                    </li>
+                  ))}
+                  {linkedPlaybook?.containment_steps?.map((step: string, idx: number) => (
+                    <li key={`pb-${idx}`} className="flex items-start gap-1.5 text-zinc-300 font-mono text-[11px]">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>{step}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="pt-2 flex flex-wrap justify-between gap-2 border-t border-zinc-800">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Search className="w-3.5 h-3.5" />}
+                  onClick={() => {
+                    const qText = `${selectedGuide.title} ${(selectedGuide.mitre_techniques || []).join(' ')}`;
+                    setSelectedGuide(null);
+                    setQuery(qText);
+                    executeQuery(qText);
+                  }}
+                >
+                  Search Vector Store
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Play className="w-3.5 h-3.5 fill-current" />}
+                  onClick={() => navigate(`/simulate?scenario=${selectedGuide.scenario_id}`)}
+                >
+                  Simulate This Attack
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
 
       {/* MITRE Details Modal */}
       {selectedMitre && (

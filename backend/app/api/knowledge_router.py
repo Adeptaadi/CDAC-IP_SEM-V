@@ -19,6 +19,7 @@ from app.knowledge.seed_data import (
     MITRE_TECHNIQUES_SEED,
     RESPONSE_PLAYBOOKS_SEED,
     HISTORICAL_CASES_SEED,
+    ATTACK_GUIDES_SEED,
 )
 
 knowledge_router = APIRouter(prefix="/api/knowledge", tags=["RAG Knowledge Layer"])
@@ -105,8 +106,9 @@ def get_knowledge_stats():
 
 @knowledge_router.get("/catalog")
 def get_knowledge_catalog():
-    """Returns curated threat knowledge catalog including MITRE techniques, playbooks, and historical cases."""
+    """Returns curated threat knowledge catalog including attack guides, MITRE techniques, playbooks, and historical cases."""
     return {
+        "attack_guides": ATTACK_GUIDES_SEED,
         "mitre_techniques": MITRE_TECHNIQUES_SEED,
         "playbooks": RESPONSE_PLAYBOOKS_SEED,
         "historical_cases": HISTORICAL_CASES_SEED,

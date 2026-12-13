@@ -106,7 +106,7 @@ class WorkspaceProjectionService:
         key_findings = self._build_key_findings(evidence_list, timeline_list, decisions_list)
 
         # 5. Build Orchestration History
-        orchestration_history = self._build_orchestration_history(decisions_list, evidence_list)
+        orchestration_history = self._build_orchestration_history(decisions_list, evidence_list, timeline_list)
 
         # 6. Build Recommendation Projection with Provenance
         recommendation = self._build_recommendation_projection(reports_list, evidence_list, simulations_list, db)
@@ -422,9 +422,43 @@ class WorkspaceProjectionService:
         self,
         decisions: List[PlannerDecision],
         evidence_list: List[Evidence],
+        timeline_list: Optional[List[TimelineEvent]] = None,
     ) -> List[OrchestrationStep]:
         """Constructs an auditable, chronological sequence of real planner and worker executions."""
         steps: List[OrchestrationStep] = []
+
+        # Precompute shared telemetry context across investigation evidence & timeline
+        hosts: set = set()
+        ips: set = set()
+        processes: set = set()
+        users: set = set()
+        signal_summaries: List[str] = []
+        seen_signals: set = set()
+        mitre_ids: List[str] = []
+
+        for e in evidence_list:
+            refs = e.entity_refs or {}
+            for h in (refs.get("hosts") or []):
+                hosts.add(str(h))
+            for ip in (refs.get("ips") or []):
+                ips.add(str(ip))
+            for proc in (refs.get("processes") or []):
+                processes.add(str(proc))
+            for u in (refs.get("users") or []):
+                users.add(str(u))
+            if not e.planner_decision_id and e.description:
+                desc_clean = str(e.description).strip()
+                if desc_clean not in seen_signals:
+                    seen_signals.add(desc_clean)
+                    signal_summaries.append(desc_clean)
+            if getattr(e, "mitre_technique_id", None):
+                mitre_ids.append(str(e.mitre_technique_id))
+
+        for te in (timeline_list or []):
+            if getattr(te, "mitre_technique_id", None):
+                mitre_ids.append(str(te.mitre_technique_id))
+
+        entity_summary = ", ".join(sorted(hosts)[:2]) if hosts else None
 
         for d in decisions:
             exec_rec = d.executions[0] if (d.executions and len(d.executions) > 0) else None
@@ -435,21 +469,54 @@ class WorkspaceProjectionService:
             delta = round(conf_after - conf_before, 4) if (conf_after is not None and conf_before is not None) else None
 
             # Calculate evidence gained this cycle
-            ev_gained = sum(
-                1 for e in evidence_list
+            ev_for_decision = [
+                e for e in evidence_list
                 if e.planner_decision_id and str(e.planner_decision_id) == str(d.decision_id)
-            )
+            ]
+            ev_gained = len(ev_for_decision)
+            produced_descriptions = [e.description for e in ev_for_decision[:6]]
             if ev_gained == 0 and "findings" in raw_out:
-                ev_gained = len(raw_out.get("findings", []))
+                raw_findings = raw_out.get("findings", [])
+                ev_gained = len(raw_findings)
+                produced_descriptions = [
+                    str(f.get("description", ""))
+                    for f in raw_findings[:6]
+                    if isinstance(f, dict) and f.get("description")
+                ]
 
             # Status
             status_val = "success"
             if exec_rec and exec_rec.status in ["failed", "partial"]:
                 status_val = exec_rec.status
 
+            from app.workers.analyst_explainer import analyst_explainer_agent
+
+            briefing_obj = analyst_explainer_agent.explain_cycle(
+                worker_type=d.selected_worker or "system",
+                cycle_number=d.cycle_number,
+                produced_descriptions=produced_descriptions,
+                raw_out=raw_out,
+                conf_before=conf_before,
+                conf_after=conf_after,
+                selection_score=float(d.selection_score) if d.selection_score is not None else None,
+                ev_gained=ev_gained,
+                total_logs=len(evidence_list),
+                mitre_ids=mitre_ids,
+                entity_summary=entity_summary,
+                hosts=sorted(hosts),
+                ips=sorted(ips),
+                processes=sorted(processes),
+                users=sorted(users),
+                signal_summaries=signal_summaries,
+                knowledge_need=d.knowledge_need,
+                factor_contributions=d.factor_contributions if hasattr(d, "factor_contributions") else None,
+                latency_ms=exec_rec.latency_ms if exec_rec else None,
+                llm_tokens=exec_rec.llm_token_usage if exec_rec else None,
+            )
+
             step = OrchestrationStep(
                 cycle=d.cycle_number,
-                decision_type="continue_investigation",
+                decision_type=getattr(d, "decision_type", None) or "continue_investigation",
                 selected_worker=d.selected_worker,
                 selected_capability=f"{d.selected_worker}.execute",
                 observation=d.explanation_summary or f"Cycle {d.cycle_number} executed by {d.selected_worker}.",
@@ -464,6 +531,9 @@ class WorkspaceProjectionService:
                 confidence_delta=delta,
                 latency_ms=exec_rec.latency_ms if exec_rec else None,
                 evidence_count_gained=ev_gained,
+                llm_token_usage=exec_rec.llm_token_usage if exec_rec else None,
+                produced_findings=produced_descriptions,
+                briefing=briefing_obj,
                 status=status_val,
                 created_at=d.created_at.isoformat() if d.created_at else datetime.utcnow().isoformat(),
             )

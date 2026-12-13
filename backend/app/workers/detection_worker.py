@@ -69,6 +69,28 @@ class DetectionWorker(BaseWorker):
 
         # If specific events or context are provided in task, triage them
         events = getattr(task, "events", [])
+        if not events and task.findings:
+            # Synthesize event dicts from raw ingested findings so DetectionWorker always evaluates real telemetry
+            synthesized_events = []
+            for f in task.findings:
+                f_dict = f if isinstance(f, dict) else f.model_dump()
+                desc = f_dict.get("description") or ""
+                refs = f_dict.get("entity_refs") or {}
+                hosts = refs.get("hosts") or []
+                users = refs.get("users") or []
+                ips = refs.get("ips") or []
+                procs = refs.get("processes") or []
+                synthesized_events.append({
+                    "event_type": desc.split(":", 1)[0].strip() if ":" in desc else "telemetry_log",
+                    "command_line": desc,
+                    "process_name": procs[0] if procs else "",
+                    "host": hosts[0] if hosts else None,
+                    "user": users[0] if users else None,
+                    "src_ip": ips[0] if len(ips) > 0 else None,
+                    "dest_ip": ips[1] if len(ips) > 1 else None,
+                    "raw_log": {"description": desc},
+                })
+            events = synthesized_events
         if not events and task.context:
             # Fallback evaluation based on objective
             objective_lower = task.objective.lower()

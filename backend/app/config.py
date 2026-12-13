@@ -27,6 +27,7 @@ try:
         # LLM & AI
         OLLAMA_HOST: str = Field(default="http://host.docker.internal:11434")
         PRIMARY_LLM_MODEL: str = Field(default="qwen2.5:latest")
+        LLM_TIMEOUT_SECONDS: int = Field(default=120)
         EMBEDDING_MODEL: str = Field(default="all-MiniLM-L6-v2")
 
         # Planner thresholds (from Implementation_Specification.md §1 & §3)
@@ -59,6 +60,7 @@ except ImportError:
         CHROMA_PORT = int(os.getenv("CHROMA_PORT", "8000"))
         OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://host.docker.internal:11434")
         PRIMARY_LLM_MODEL = os.getenv("PRIMARY_LLM_MODEL", "qwen2.5:latest")
+        LLM_TIMEOUT_SECONDS = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
         EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
         MAX_PLANNING_CYCLES = int(os.getenv("MAX_PLANNING_CYCLES", "15"))
         CONFIDENCE_AUTO_COMPLETE_THRESHOLD = float(os.getenv("CONFIDENCE_AUTO_COMPLETE_THRESHOLD", "0.85"))

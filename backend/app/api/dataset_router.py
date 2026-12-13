@@ -1,5 +1,6 @@
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, status
+from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 from sqlalchemy.orm import Session
 
@@ -8,6 +9,7 @@ from app.ingest.scenarios import list_scenarios, get_scenario, ScenarioMetadata
 from app.ingest.downloader import prepare_scenario
 from app.ingest.normalizer import TelemetryNormalizer
 from app.ingest.replayer import replayer_instance
+from app.ingest.stream_service import live_stream_service
 from app.ingest.validator import DatasetValidator
 from app.models.dataset import ReplaySession
 
@@ -163,3 +165,75 @@ def ingest_scenario_into_db(scenario_id: str, db: Session = Depends(get_db)):
 def list_replay_sessions(db: Session = Depends(get_db)):
     """Lists persistent replay sessions from the database."""
     return db.query(ReplaySession).order_by(ReplaySession.created_at.desc()).limit(20).all()
+
+
+class StreamStartRequest(BaseModel):
+    scenario_id: str
+    attack_group: Optional[str] = None
+    interval_ms: int = 350
+    batch_size: int = 1
+    auto_run_agents: bool = False
+    investigation_id: Optional[uuid.UUID] = None
+
+
+@dataset_router.post("/stream/start", status_code=status.HTTP_201_CREATED)
+async def start_continuous_stream(payload: StreamStartRequest, db: Session = Depends(get_db)):
+    """Starts continuous log telemetry ingestion into an active investigation."""
+    try:
+        stream_state = live_stream_service.start_stream(
+            scenario_id=payload.scenario_id,
+            db=db,
+            attack_group=payload.attack_group,
+            interval_ms=payload.interval_ms,
+            batch_size=payload.batch_size,
+            auto_run_agents=payload.auto_run_agents,
+            investigation_id=payload.investigation_id,
+        )
+        return stream_state.to_status_dict()
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@dataset_router.get("/stream/{investigation_id}/status")
+def get_continuous_stream_status(investigation_id: uuid.UUID):
+    """Returns live continuous ingestion progress and recently ingested logs for an investigation."""
+    status_dict = live_stream_service.get_status(investigation_id)
+    if not status_dict:
+        return {
+            "investigation_id": str(investigation_id),
+            "state": "IDLE",
+            "total_events": 0,
+            "ingested_count": 0,
+            "anomalies_flagged": 0,
+            "progress_percent": 0.0,
+            "recent_logs": [],
+            "latest_event": None,
+        }
+    return status_dict
+
+
+@dataset_router.post("/stream/{investigation_id}/pause")
+def pause_continuous_stream(investigation_id: uuid.UUID):
+    """Pauses active continuous telemetry ingestion."""
+    status_dict = live_stream_service.pause(investigation_id)
+    if not status_dict:
+        raise HTTPException(status_code=404, detail="Active stream not found")
+    return status_dict
+
+
+@dataset_router.post("/stream/{investigation_id}/resume")
+def resume_continuous_stream(investigation_id: uuid.UUID):
+    """Resumes paused continuous telemetry ingestion."""
+    status_dict = live_stream_service.resume(investigation_id)
+    if not status_dict:
+        raise HTTPException(status_code=404, detail="Active stream not found")
+    return status_dict
+
+
+@dataset_router.post("/stream/{investigation_id}/cancel")
+def cancel_continuous_stream(investigation_id: uuid.UUID):
+    """Cancels active continuous telemetry ingestion."""
+    status_dict = live_stream_service.cancel(investigation_id)
+    if not status_dict:
+        raise HTTPException(status_code=404, detail="Active stream not found")
+    return status_dict

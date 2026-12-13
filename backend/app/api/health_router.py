@@ -106,7 +106,9 @@ def dependency_health_check(db: Session = Depends(get_db)):
         results["llm_engine"] = {
             "status": "online" if online else "offline_fallback_mode",
             "provider": "ollama",
+            "host": llm_client.active_host,
             "model": settings.PRIMARY_LLM_MODEL,
+            "total_tokens_used": llm_client.total_tokens_used,
             "latency_ms": round((time.time() - t0) * 1000, 2),
         }
     except Exception as e:

@@ -81,6 +81,13 @@ class KeyFinding(BaseModel):
     provenance: FindingProvenance
 
 
+class AgentBriefing(BaseModel):
+    what_happened: str
+    what_we_did: str
+    metrics_and_result: str
+    next_step: str
+
+
 class OrchestrationStep(BaseModel):
     cycle: int
     decision_type: str
@@ -94,6 +101,9 @@ class OrchestrationStep(BaseModel):
     confidence_delta: Optional[float] = None
     latency_ms: Optional[int] = None
     evidence_count_gained: Optional[int] = None
+    llm_token_usage: Optional[int] = None
+    produced_findings: List[str] = Field(default_factory=list)
+    briefing: Optional[AgentBriefing] = None
     status: Literal["success", "partial", "failed", "pending"] = "success"
     created_at: str
 

@@ -12,6 +12,8 @@ from app.reporting.contracts import (
     ReportSectionPayload,
     ReportValidationResult,
 )
+from app.llm.client import llm_client
+from app.llm.prompts import SYSTEM_PROMPT_FORENSIC_REPORTER, build_forensic_report_prompt
 
 
 class ReportingService:
@@ -76,22 +78,54 @@ class ReportingService:
             "processes": sorted(list(procs)),
         }
 
-        # 3. Formulate Executive Summary & Technical Body
+        # 3. Formulate Executive Summary & Technical Body (LLM-enhanced with deterministic fallback)
         final_conf = float(inv.current_confidence)
         severity = "critical" if final_conf >= 0.85 else ("high" if final_conf >= 0.65 else "medium")
         classification = "Advanced Persistent Threat / Malicious Intrusion" if final_conf >= 0.70 else "Suspicious Activity Under Triage"
 
-        exec_summary = (
+        default_exec_summary = (
             f"Autonomous investigation '{inv.title}' concluded with {final_conf * 100:.1f}% confidence. "
             f"Analysis correlated {len(timeline_events)} temporal events across {len(affected_entities['hosts'])} hosts "
             f"and {len(affected_entities['ips'])} network addresses. Severity is assessed as {severity.upper()}."
         )
 
-        tech_body = (
+        default_tech_body = (
             f"The incident investigation evaluated telemetry against {len(hypotheses)} working threat hypotheses. "
             f"Corroborating indicators confirm adversarial activity matching MITRE ATT&CK techniques. "
             f"Total forensic evidence pieces analyzed: {len(evidence_items)}."
         )
+
+        timeline_summary = "\n".join(
+            f"- [{te.occurred_at.strftime('%Y-%m-%d %H:%M:%S')}] {te.event_summary} ({te.mitre_technique_id or 'General'})"
+            for te in timeline_events[:15]
+        ) or "No timeline events recorded."
+        evidence_summary = "\n".join(
+            f"- ({e.source_type}) {e.description}" for e in evidence_items[:15]
+        ) or "No corroborated evidence items recorded."
+        hypotheses_summary = "\n".join(
+            f"- {h.label} (status={h.status}, confidence={float(h.confidence):.2f}, techniques={h.mitre_technique_ids or []})"
+            for h in hypotheses[:10]
+        ) or "No hypotheses recorded."
+
+        llm_prompt = build_forensic_report_prompt(
+            investigation_title=title or inv.title,
+            confidence_pct=final_conf * 100.0,
+            timeline_summary=timeline_summary,
+            evidence_summary=evidence_summary,
+            hypotheses_summary=hypotheses_summary,
+        )
+        llm_report = llm_client.generate_structured(
+            prompt=llm_prompt,
+            system=SYSTEM_PROMPT_FORENSIC_REPORTER,
+            fallback_data={
+                "executive_summary": default_exec_summary,
+                "technical_body": default_tech_body,
+            },
+            use_cache=True,
+            temperature=0.0,
+        )
+        exec_summary = str(llm_report.get("executive_summary") or default_exec_summary).strip()
+        tech_body = str(llm_report.get("technical_body") or default_tech_body).strip()
 
         # 4. Synthesize Sections
         sections: List[ReportSectionPayload] = [
@@ -211,7 +245,11 @@ class ReportingService:
                 for h in hypotheses
             ],
             supporting_evidence=[
-                {"description": e.description, "source_type": e.source_type}
+                {
+                    "evidence_id": str(e.evidence_id),
+                    "description": e.description,
+                    "source_type": e.source_type,
+                }
                 for e in evidence_items
             ],
             recommendations=[

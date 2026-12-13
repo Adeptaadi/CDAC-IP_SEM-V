@@ -89,6 +89,7 @@ def get_planner_decisions(investigation_id: UUID, db: Session = Depends(get_db))
             "novel_evidence_count": raw_out.get("novel_evidence_count", None),
             "duplicate_evidence_count": raw_out.get("duplicate_evidence_count", None),
             "latency_ms": exec_record.latency_ms if exec_record else None,
+            "llm_token_usage": exec_record.llm_token_usage if exec_record else None,
             "knowledge_need": d.knowledge_need,
             "confidence_before": float(d.confidence_before),
             "confidence_after": float(d.confidence_after),

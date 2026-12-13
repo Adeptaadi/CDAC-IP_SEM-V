@@ -44,13 +44,18 @@ export const evaluationClient = {
    * Triggers evaluation on-demand for a single scenario or all scenarios
    * POST /api/evaluation/run
    */
-  triggerEvaluationRun: (scenarioId?: string, maxCycles: number = 6): Promise<any> => {
+  triggerEvaluationRun: (
+    scenarioId?: string,
+    maxCycles: number = 6,
+    attackGroup?: string
+  ): Promise<any> => {
     return request<any>({
       method: 'POST',
       url: '/api/evaluation/run',
       params: {
         scenario_id: scenarioId,
         max_cycles: maxCycles,
+        ...(attackGroup ? { attack_group: attackGroup } : {}),
       },
     });
   },

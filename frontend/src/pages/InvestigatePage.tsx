@@ -5,7 +5,10 @@ import {
   Play,
 } from 'lucide-react';
 import { workspaceClient } from '../api/workspaceClient';
+import { datasetClient } from '../api/datasetClient';
+import { API_BASE_URL } from '../api/client';
 import { reviewClient } from '../api/reviewClient';
+import { StreamLogEntry, StreamStatus } from '../types/dataset';
 import {
   InvestigationWorkspaceProjection,
   KeyFinding,
@@ -24,18 +27,25 @@ import { ReplayController } from '../components/investigation/ReplayController';
 import { EvidenceLedgerView } from '../components/investigation/EvidenceLedgerView';
 import { PcTimelineInspector } from '../components/investigation/PcTimelineInspector';
 import { AgentOrchestrationGraph } from '../components/investigation/AgentOrchestrationGraph';
+import { AgentExecutionSummary } from '../components/investigation/AgentExecutionSummary';
 
 export const InvestigatePage: React.FC = () => {
   const { id: routeInvestigationId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [showAgentGraph, setShowAgentGraph] = useState<boolean>(false);
+  const [showAgentGraph, setShowAgentGraph] = useState<boolean>(true);
   const [showEvidenceLedger, setShowEvidenceLedger] = useState<boolean>(false);
   const [showTimeline, setShowTimeline] = useState<boolean>(false);
   const [actionToastExpanded, setActionToastExpanded] = useState<boolean>(false);
   const isReplayMode = searchParams.get('mode') === 'replay';
   const paramCycle = searchParams.get('cycle');
+
+  // Continuous Stream State
+  const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
+  const [streamLoaded, setStreamLoaded] = useState<boolean>(false);
+  const [streamLogs, setStreamLogs] = useState<StreamLogEntry[]>([]);
+  const pendingAutoRunRef = React.useRef<boolean>(false);
 
   // Workspace Data State
   const [workspace, setWorkspace] = useState<InvestigationWorkspaceProjection | null>(null);
@@ -90,7 +100,22 @@ export const InvestigatePage: React.FC = () => {
   // If no ID is provided in route, pick the most recent investigation
   useEffect(() => {
     if (routeInvestigationId) {
+      setStreamStatus(null);
+      setStreamLoaded(false);
+      setStreamLogs([]);
+      autoStartedRef.current = false;
+      pendingAutoRunRef.current = searchParams.get('auto') === 'true';
       fetchWorkspace(routeInvestigationId);
+      datasetClient
+        .getStreamStatus(routeInvestigationId)
+        .then((st) => {
+          if (st && st.state !== 'IDLE') {
+            setStreamStatus(st);
+            if (st.recent_logs?.length) setStreamLogs(st.recent_logs);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setStreamLoaded(true));
     } else {
       workspaceClient
         .listInvestigations(1)
@@ -107,6 +132,87 @@ export const InvestigatePage: React.FC = () => {
         });
     }
   }, [routeInvestigationId, fetchWorkspace, navigate]);
+
+  // Live WebSocket stream for TELEMETRY_INGESTED, STREAM_COMPLETED, and PLANNER_DECISION
+  useEffect(() => {
+    if (!routeInvestigationId || isReplayMode) return;
+    const wsUrl = API_BASE_URL.replace(/^http/, 'ws') + `/ws/investigations/${routeInvestigationId}`;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'TELEMETRY_INGESTED' && data.event) {
+            const entry = data.event as StreamLogEntry;
+            setStreamLogs((prev) => {
+              if (prev.some((l) => l.evidence_id === entry.evidence_id)) return prev;
+              return [...prev.slice(-119), entry];
+            });
+            setStreamStatus((prev) => ({
+              ...(prev || {
+                investigation_id: routeInvestigationId,
+                recent_logs: [],
+              }),
+              state: data.stream_state || 'STREAMING',
+              total_events: data.total_events ?? prev?.total_events ?? 0,
+              ingested_count: data.event_index ?? prev?.ingested_count ?? 0,
+              anomalies_flagged: data.anomalies_flagged ?? prev?.anomalies_flagged ?? 0,
+              progress_percent: data.progress_percent ?? prev?.progress_percent ?? 0,
+              latest_event: entry,
+              recent_logs: [],
+            }));
+          } else if (data.type === 'STREAM_COMPLETED') {
+            setStreamStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    state: 'COMPLETED',
+                    ingested_count: data.ingested_count ?? prev.ingested_count,
+                    total_events: data.total_events ?? prev.total_events,
+                    anomalies_flagged: data.anomalies_flagged ?? prev.anomalies_flagged,
+                    progress_percent: 100,
+                  }
+                : null
+            );
+            fetchWorkspace(routeInvestigationId, true);
+          } else if (data.type === 'PLANNER_DECISION') {
+            fetchWorkspace(routeInvestigationId, true);
+          }
+        } catch {
+          // ignore non-JSON WS frames
+        }
+      };
+    } catch {
+      // fallback polling handles updates
+    }
+    return () => {
+      if (ws) ws.close();
+    };
+  }, [routeInvestigationId, isReplayMode, fetchWorkspace]);
+
+  // Poll continuous stream status & workspace while telemetry is actively streaming
+  useEffect(() => {
+    if (!routeInvestigationId || isReplayMode) return;
+    if (streamStatus?.state !== 'STREAMING' && streamStatus?.state !== 'PAUSED') return;
+
+    const timer = setInterval(async () => {
+      try {
+        const st = await datasetClient.getStreamStatus(routeInvestigationId);
+        if (st && st.state !== 'IDLE') {
+          setStreamStatus(st);
+          if (st.recent_logs?.length) {
+            setStreamLogs(st.recent_logs);
+          }
+        }
+        await fetchWorkspace(routeInvestigationId, true);
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 600);
+
+    return () => clearInterval(timer);
+  }, [routeInvestigationId, isReplayMode, streamStatus?.state, fetchWorkspace]);
 
   // Sync replay cycle state when replay mode or cycle param changes
   useEffect(() => {
@@ -145,18 +251,34 @@ export const InvestigatePage: React.FC = () => {
     };
   }, [isReplayMode, isPlaying, workspace, replaySpeed, setSearchParams]);
 
-  // Auto-launch autonomous execution when navigated with ?auto=true
+  // Auto-launch autonomous execution when navigated with ?auto=true,
+  // waiting for continuous ingestion to finish if a stream is active.
   useEffect(() => {
-    if (searchParams.get('auto') === 'true' && workspace && !autoStartedRef.current) {
-      autoStartedRef.current = true;
-      const nextParams = new URLSearchParams(searchParams);
-      nextParams.delete('auto');
-      setSearchParams(nextParams, { replace: true });
-      if (workspace.threat.status === 'investigating') {
-        handleRunAutonomous();
-      }
+    const wantsAuto = searchParams.get('auto') === 'true' || pendingAutoRunRef.current;
+    if (!wantsAuto || !workspace || autoStartedRef.current) return;
+
+    if (searchParams.get('stream') === 'true' && !streamLoaded) {
+      pendingAutoRunRef.current = true;
+      return;
     }
-  }, [searchParams, workspace]);
+
+    const isStillStreaming =
+      streamStatus?.state === 'STREAMING' || streamStatus?.state === 'PAUSED';
+    if (isStillStreaming) {
+      pendingAutoRunRef.current = true;
+      return;
+    }
+
+    autoStartedRef.current = true;
+    pendingAutoRunRef.current = false;
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('auto');
+    nextParams.delete('stream');
+    setSearchParams(nextParams, { replace: true });
+    if (workspace.threat.status === 'investigating') {
+      handleRunAutonomous();
+    }
+  }, [searchParams, workspace, streamStatus?.state, streamLoaded]);
 
   // Replay Controller Handlers
   const handleSelectCycle = (cycle: number) => {
@@ -579,18 +701,9 @@ export const InvestigatePage: React.FC = () => {
       </section>
 
       {/* Main Workspace Stage */}
-      <div className="flex-1 overflow-y-auto p-5 max-w-7xl mx-auto w-full">
-        {/* PC-Centric Linear Attack Timeline & Collapsible Engine Inspector */}
-        <PcTimelineInspector
-          threat={threat}
-          findings={key_findings}
-          orchestrationHistory={orchestration_history}
-          decisions={decisions}
-          entitiesByType={entitiesByType}
-        />
-
-        {/* Optional Detail Toggles (Hidden behind buttons for minimal UI) */}
-        <div className="mb-4 flex items-center justify-start gap-2">
+      <div className="flex-1 overflow-y-auto p-5 pb-24 max-w-7xl mx-auto w-full">
+        {/* Quick Access View Toggles Above Agent Graph */}
+        <div className="mb-4 flex flex-wrap items-center justify-start gap-2">
           <button
             type="button"
             onClick={() => setShowTimeline((prev) => !prev)}
@@ -627,29 +740,9 @@ export const InvestigatePage: React.FC = () => {
           </div>
         )}
 
-        {showAgentGraph && (
-          <AgentOrchestrationGraph
-          orchestrationHistory={orchestration_history}
-          decisions={decisions}
-          activeWorker={
-            isRunningAutonomous
-              ? activeCycleInfo?.worker || null
-              : isReplayMode && replayCycle > 0
-              ? (orchestration_history[replayCycle - 1]?.selected_worker || null)
-              : (latestStep?.selected_worker || null)
-          }
-          isRunningAutonomous={isRunningAutonomous}
-          activeCycleNumber={activeCycleInfo?.cycle}
-          threatConfidence={threat.confidence}
-          utilityScores={currentUtilityScores}
-          onSelectAgentFilter={setSelectedAgentFilter}
-          selectedAgentFilter={selectedAgentFilter}
-        />
-        )}
-
         {showTimeline && (
           consoleView === 'canvas' ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="mb-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* COLUMN 1: Storyline Feed */}
             <div className="lg:col-span-12 space-y-3">
               {isRunningAutonomous && activeCycleInfo && (
@@ -725,13 +818,65 @@ export const InvestigatePage: React.FC = () => {
 
           </div>
         ) : (
-          <EvidenceLedgerView
-            findings={key_findings}
-            onSelectFinding={handleSelectFinding}
-            selectedFindingId={selectedFinding?.finding_id}
-            newFindingIds={new Set()}
-          />
+          <div className="mb-5">
+            <EvidenceLedgerView
+              findings={key_findings}
+              onSelectFinding={handleSelectFinding}
+              selectedFindingId={selectedFinding?.finding_id}
+              newFindingIds={new Set()}
+            />
+          </div>
         ))}
+
+        {/* Priority #1: Agent Graph denoting which agent is actively working */}
+        {showAgentGraph && (
+          <AgentOrchestrationGraph
+            orchestrationHistory={orchestration_history}
+            decisions={decisions}
+            activeWorker={
+              isRunningAutonomous
+                ? activeCycleInfo?.worker || null
+                : isReplayMode && replayCycle > 0
+                ? (orchestration_history[replayCycle - 1]?.selected_worker || null)
+                : (latestStep?.selected_worker || null)
+            }
+            isRunningAutonomous={isRunningAutonomous}
+            activeCycleNumber={activeCycleInfo?.cycle}
+            threatConfidence={threat.confidence}
+            utilityScores={currentUtilityScores}
+            onSelectAgentFilter={setSelectedAgentFilter}
+            selectedAgentFilter={selectedAgentFilter}
+          />
+        )}
+
+        {/* Priority #2: Continuous Attack Timeline & Collapsible Engine Inspector */}
+        <PcTimelineInspector
+          threat={threat}
+          findings={key_findings}
+          orchestrationHistory={orchestration_history}
+          decisions={decisions}
+          entitiesByType={entitiesByType}
+          streamStatus={streamStatus}
+          streamLogs={streamLogs}
+          onPauseStream={() =>
+            routeInvestigationId &&
+            datasetClient.pauseStream(routeInvestigationId).then(setStreamStatus).catch(() => {})
+          }
+          onResumeStream={() =>
+            routeInvestigationId &&
+            datasetClient.resumeStream(routeInvestigationId).then(setStreamStatus).catch(() => {})
+          }
+        />
+
+        {/* Everything Else Follows: What Agents Performed on Ingested Telemetry */}
+        <AgentExecutionSummary
+          steps={orchestration_history}
+          decisions={decisions}
+          activeCycleInfo={activeCycleInfo}
+          isRunningAutonomous={isRunningAutonomous}
+          ingestedCount={streamStatus?.ingested_count || key_findings.length}
+          onInspectStep={handleInspectStep}
+        />
       </div>
 
       {/* Forensic Drawer */}

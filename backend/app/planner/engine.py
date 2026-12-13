@@ -35,6 +35,8 @@ from app.planner.selection import (
 from app.knowledge.retriever import rag_retriever
 from app.workers import get_worker
 from app.api.ws import ws_manager
+from app.llm.client import llm_client
+from app.llm.prompts import SYSTEM_PROMPT_FORENSIC_REPORTER, build_forensic_report_prompt
 
 
 class PlannerEngine:
@@ -218,19 +220,47 @@ class PlannerEngine:
             )
             for e in existing_evidence_records
         ]
+        raw_telemetry_events = []
+        if worker_type in ("detection", "correlation"):
+            for e in existing_evidence_records:
+                if e.produced_by_worker == "telemetry_ingest" or (e.source_type or "").lower() in (
+                    "sysmon", "winevent", "winevent_auth", "cic_network_flow", "web_access", "log"
+                ):
+                    refs = e.entity_refs or {}
+                    hosts = refs.get("hosts") or []
+                    users = refs.get("users") or []
+                    ips = refs.get("ips") or []
+                    procs = refs.get("processes") or []
+                    desc = e.description or ""
+                    raw_telemetry_events.append({
+                        "event_id": str(e.evidence_id),
+                        "source": e.source_type or "log",
+                        "event_type": desc.split(":", 1)[0].strip() if ":" in desc else "telemetry_log",
+                        "host": hosts[0] if hosts else None,
+                        "user": users[0] if users else None,
+                        "src_ip": ips[0] if len(ips) > 0 else None,
+                        "dest_ip": ips[1] if len(ips) > 1 else None,
+                        "process_name": procs[0] if procs else None,
+                        "command_line": desc,
+                        "raw_log": {"description": desc},
+                    })
+
         task = WorkerTask(
             investigation_id=investigation_id,
             worker_type=worker_type,
             objective=investigation.current_goal or f"Evaluate {worker_type} for {investigation.title}",
             evidence_refs=existing_evidence_ids,
+            events=raw_telemetry_events,
             findings=existing_findings,
             context=retrieved_ctx,
         )
 
         worker = get_worker(worker_type)
+        tokens_before = llm_client.total_tokens_used
         t_start = time.time()
         worker_result: WorkerResult = worker.execute(task)
         latency_ms = int((time.time() - t_start) * 1000)
+        cycle_token_usage = max(0, llm_client.total_tokens_used - tokens_before)
 
         # Pre-generate decision and execution IDs for direct provenance linkage
         cycle_decision_id = uuid4()
@@ -496,7 +526,7 @@ class PlannerEngine:
             status=worker_result.status,
             raw_output=raw_output_payload,
             latency_ms=latency_ms,
-            llm_token_usage=120,
+            llm_token_usage=cycle_token_usage,
         )
         db.add(execution)
 
@@ -571,10 +601,39 @@ class PlannerEngine:
             investigation.status = "completed"
             investigation.closed_at = datetime.utcnow()
 
+            default_exec = f"Incident confirmed for {investigation.title}. Adversary behavior identified with {conf_after*100:.1f}% confidence."
+            default_tech = f"Investigation completed across {next_cycle} autonomous planning cycles. Primary attack techniques validated."
+
+            all_ev_rows = db.query(Evidence).filter(Evidence.investigation_id == investigation_id).all()
+            all_hyp_rows = db.query(Hypothesis).filter(Hypothesis.investigation_id == investigation_id).all()
+            ev_summary = "\n".join(f"- {e.description}" for e in all_ev_rows[:12]) or "Corroborated telemetry findings."
+            hyp_summary = "\n".join(
+                f"- {h.label} ({h.status}, conf={float(h.confidence):.2f}, mitre={h.mitre_technique_ids or []})"
+                for h in all_hyp_rows[:8]
+            ) or "Confirmed adversarial activity."
+
+            report_prompt = build_forensic_report_prompt(
+                investigation_title=investigation.title,
+                confidence_pct=conf_after * 100.0,
+                timeline_summary=f"Completed across {next_cycle} planning cycles.",
+                evidence_summary=ev_summary,
+                hypotheses_summary=hyp_summary,
+            )
+            llm_report = llm_client.generate_structured(
+                prompt=report_prompt,
+                system=SYSTEM_PROMPT_FORENSIC_REPORTER,
+                fallback_data={
+                    "executive_summary": default_exec,
+                    "technical_body": default_tech,
+                },
+                temperature=0.0,
+                use_cache=True,
+            )
+
             rep = Report(
                 investigation_id=investigation_id,
-                executive_summary=f"Incident confirmed for {investigation.title}. Adversary behavior identified with {conf_after*100:.1f}% confidence.",
-                technical_body=f"Investigation completed across {next_cycle} autonomous planning cycles. Primary attack techniques validated.",
+                executive_summary=str(llm_report.get("executive_summary") or default_exec).strip(),
+                technical_body=str(llm_report.get("technical_body") or default_tech).strip(),
                 final_confidence=conf_after,
             )
             db.add(rep)
@@ -637,6 +696,7 @@ class PlannerEngine:
             "findings_count": len(worker_result.new_evidence),
             "novel_count": novel_count,
             "duplicate_count": duplicate_count,
+            "llm_token_usage": cycle_token_usage,
             "verification_status": verification_status,
             "decision_rationale": rationale_payload,
         }
@@ -670,6 +730,7 @@ class PlannerEngine:
             "status": investigation.status,
             "novel_count": novel_count,
             "duplicate_count": duplicate_count,
+            "llm_token_usage": cycle_token_usage,
             "verification_status": verification_status,
             "decision_rationale": rationale_payload,
         }

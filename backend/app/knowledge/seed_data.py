@@ -172,3 +172,169 @@ HISTORICAL_CASES_SEED: List[Dict[str, Any]] = [
         "reliability_weight": 0.8,
     },
 ]
+
+ATTACK_GUIDES_SEED: List[Dict[str, Any]] = [
+    {
+        "id": "real_world",
+        "scenario_id": "real_world",
+        "title": "Multi-Stage Enterprise Intrusion",
+        "severity": "critical",
+        "category_label": "Multi-Stage Kill Chain",
+        "summary": (
+            "Blends benign baseline traffic with sequential intrusion phases: external credential probing, "
+            "encoded endpoint execution, and outbound command-and-control communication across multiple hosts."
+        ),
+        "kill_chain": [
+            "1. Reconnaissance & Brute Force against exposed auth server (SRV-AUTH-01)",
+            "2. Valid account compromise followed by encoded script execution on endpoint",
+            "3. Internal lateral probing and outbound C2 channel establishment",
+        ],
+        "telemetry_indicators": [
+            "Burst of EventID 4625 auth_failure followed by EventID 4624 auth_success",
+            "powershell.exe spawned with -Enc / -W Hidden flags",
+            "Repeated outbound TCP flows to external IPs on ports 443 / 8080",
+        ],
+        "mitre_techniques": ["T1110.001", "T1059.001", "T1071.001"],
+        "playbook_id": "PB-INFIL-01",
+        "key_defenses": [
+            "Correlate identity logs with endpoint process trees rather than triaging alerts in isolation.",
+            "Enforce MFA and isolate compromised workstations before lateral SMB probing begins.",
+        ],
+    },
+    {
+        "id": "infiltration",
+        "scenario_id": "infiltration",
+        "title": "Spearphishing Macro & PowerShell Lateral Movement",
+        "severity": "critical",
+        "category_label": "Endpoint & Lateral Movement",
+        "summary": (
+            "A malicious Office document triggers an obfuscated PowerShell download cradle, establishes an "
+            "encrypted reverse shell, and scans internal subnets over SMB (port 445) for pivot targets."
+        ),
+        "kill_chain": [
+            "1. User opens macro-enabled attachment (WINWORD.EXE)",
+            "2. Word spawns powershell.exe with Base64 -Enc download cradle",
+            "3. Outbound C2 socket opens on port 443 to external infrastructure",
+            "4. Compromised host probes 192.168.1.0/24 on TCP/445 (SMB)",
+        ],
+        "telemetry_indicators": [
+            "Sysmon EventID 1: ParentProcess=WINWORD.EXE -> Process=powershell.exe",
+            "Command line arguments: -NoP -NonI -W Hidden -Enc",
+            "Sequential outbound SYN flows to internal IPs on Dst Port 445",
+        ],
+        "mitre_techniques": ["T1566.001", "T1059.001", "T1046", "T1021.002"],
+        "playbook_id": "PB-INFIL-01",
+        "key_defenses": [
+            "Block Office VBA macros from Internet zones and enable PowerShell Constrained Language Mode.",
+            "Restrict workstation-to-workstation SMB traffic via host firewall rules.",
+        ],
+    },
+    {
+        "id": "botnet_c2",
+        "scenario_id": "botnet_c2",
+        "title": "Botnet Command & Control (Ares C2 Beaconing)",
+        "severity": "high",
+        "category_label": "Command & Control",
+        "summary": (
+            "Infected endpoints run a persistent botnet agent that sends periodic heartbeat beacons over "
+            "HTTP/custom ports to retrieve tasking and exfiltrate host data."
+        ),
+        "kill_chain": [
+            "1. Botnet binary (e.g. ares_agent.exe) achieves persistence on workstation",
+            "2. Agent initiates regular, fixed-interval outbound beacons (port 8080/443)",
+            "3. Operator issues remote shell or data staging commands via C2 responses",
+        ],
+        "telemetry_indicators": [
+            "Periodic outbound connections with uniform flow duration and low jitter",
+            "Suspicious process names or unsigned binaries initiating HTTP traffic",
+            "Repeated connections to rare external IPs on non-standard port 8080",
+        ],
+        "mitre_techniques": ["T1071.001"],
+        "playbook_id": "PB-C2-01",
+        "key_defenses": [
+            "Sinkhole confirmed C2 IPs/domains at perimeter firewall and internal DNS.",
+            "Inspect scheduled tasks, Run keys, and re-image persistently infected hosts.",
+        ],
+    },
+    {
+        "id": "brute_force",
+        "scenario_id": "brute_force",
+        "title": "SSH & FTP Credential Brute Force",
+        "severity": "high",
+        "category_label": "Credential Access",
+        "summary": (
+            "High-velocity automated dictionary or password-spray attacks against exposed authentication "
+            "services (SSH port 22, FTP port 21) aiming to obtain a valid remote session."
+        ),
+        "kill_chain": [
+            "1. Attacker enumerates exposed SSH/FTP login banners",
+            "2. Automated tool cycles through username/password pairs at high rate",
+            "3. Weak or reused credential succeeds, granting interactive access",
+        ],
+        "telemetry_indicators": [
+            "High frequency of EventID 4625 / sshd auth_failure from one external IP",
+            "Multiple distinct usernames targeted within seconds",
+            "auth_success (EventID 4624, LogonType 10) immediately following failures",
+        ],
+        "mitre_techniques": ["T1110.001"],
+        "playbook_id": "PB-CRED-01",
+        "key_defenses": [
+            "Disable password-based SSH in favor of key/certificate authentication and MFA.",
+            "Enforce progressive account lockouts and rate-limit auth endpoints.",
+        ],
+    },
+    {
+        "id": "web_attacks",
+        "scenario_id": "web_attacks",
+        "title": "Web Application Exploitation (SQLi & XSS)",
+        "severity": "high",
+        "category_label": "Web & Application",
+        "summary": (
+            "Attackers inject malicious SQL clauses or script payloads into HTTP query parameters and form "
+            "inputs to bypass authentication, dump backend databases, or hijack user sessions."
+        ),
+        "kill_chain": [
+            "1. Probing input parameters (/search.php, /login.php) for unsanitized reflection",
+            "2. Delivering boolean/UNION SQL injection payloads to extract schema and rows",
+            "3. Injecting <script> XSS payloads to steal session cookies or tokens",
+        ],
+        "telemetry_indicators": [
+            "HTTP GET/POST URIs containing ' OR '1'='1, UNION SELECT, --, or %27",
+            "Script tags (<script>, onerror=) inside query parameters",
+            "Automated scanner User-Agents or bursts of 500/200 responses on search endpoints",
+        ],
+        "mitre_techniques": ["T1190"],
+        "playbook_id": "PB-WEB-01",
+        "key_defenses": [
+            "Always use parameterized SQL queries / ORM bindings and strict output encoding.",
+            "Deploy WAF rules to block SQLi/XSS payloads and audit DB query logs.",
+        ],
+    },
+    {
+        "id": "dos_goldeneye",
+        "scenario_id": "dos_goldeneye",
+        "title": "Application-Layer Denial of Service (GoldenEye & Slowloris)",
+        "severity": "medium",
+        "category_label": "Availability & Impact",
+        "summary": (
+            "Exhausts web server worker pools and memory by flooding HTTP requests with keep-alive headers "
+            "(GoldenEye) or holding sockets open with incomplete headers (Slowloris)."
+        ),
+        "kill_chain": [
+            "1. Attacker opens hundreds of concurrent TCP connections to port 80/443",
+            "2. Requests intentionally stall or cycle cache-busting HTTP headers",
+            "3. Web server thread pool saturates, dropping legitimate client traffic",
+        ],
+        "telemetry_indicators": [
+            "Abnormal spike in concurrent HTTP flows with long flow durations",
+            "High count of incomplete HTTP headers or connection-pool exhaustion alerts",
+            "Repeated requests from distributed or single external IPs targeting port 80",
+        ],
+        "mitre_techniques": ["T1499.003"],
+        "playbook_id": "PB-WEB-01",
+        "key_defenses": [
+            "Configure reverse proxy request timeouts, connection limits per IP, and SYN cookies.",
+            "Place public web applications behind DDoS-mitigating CDN/WAF edges.",
+        ],
+    },
+]

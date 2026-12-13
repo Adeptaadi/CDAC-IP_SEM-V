@@ -53,6 +53,7 @@ class EvaluationService:
         max_cycles: int = 8,
         evaluation_run_id: Optional[uuid.UUID] = None,
         blind_mode: bool = False,
+        attack_group: Optional[str] = None,
     ) -> ScenarioEvaluationResult:
         """Executes a single benchmark scenario end-to-end, measuring real execution metrics."""
         scenario = get_scenario(scenario_id)
@@ -91,9 +92,14 @@ class EvaluationService:
         db.add(inv)
         db.flush()
 
-        # 3. Ingest scenario baseline telemetry events
+        # 3. Ingest all scenario baseline telemetry events (optionally filtered by attack_group)
         events = generate_synthetic_scenario_events(scenario_id)
-        for idx, evt in enumerate(events[:5]):
+        if attack_group:
+            events = [
+                e for e in events
+                if (e.get("raw_log") or {}).get("AttackGroup") == attack_group
+            ]
+        for idx, evt in enumerate(events):
             ev = Evidence(
                 evidence_id=uuid.uuid4(),
                 investigation_id=inv.investigation_id,

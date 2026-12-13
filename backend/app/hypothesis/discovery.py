@@ -14,6 +14,8 @@ from typing import List, Dict, Any, Optional, Set, Literal
 from pydantic import BaseModel, Field
 
 from app.knowledge.retriever import rag_retriever
+from app.llm.client import llm_client
+from app.llm.prompts import SYSTEM_PROMPT_THREAT_HUNTER, build_hypothesis_prompt
 
 
 class EvidenceFeatures(BaseModel):
@@ -48,8 +50,9 @@ class CandidateHypothesis(BaseModel):
 class BottomUpHypothesisGenerator:
     """Infers candidate attack hypotheses from evidence features and cybersecurity knowledge."""
 
-    def __init__(self, enable_rag: bool = True):
+    def __init__(self, enable_rag: bool = True, enable_llm: Optional[bool] = None):
         self.enable_rag = enable_rag
+        self.enable_llm = enable_rag if enable_llm is None else enable_llm
 
     def extract_features(self, evidence_records: List[Any]) -> EvidenceFeatures:
         """Extracts structured behavioral and entity features from evidence records."""
@@ -276,6 +279,7 @@ class BottomUpHypothesisGenerator:
             candidates.append(c)
 
         # RAG Knowledge Enrichment (if enabled)
+        rag_snippets: List[str] = []
         if self.enable_rag and candidates:
             for cand in candidates:
                 if cand.mitre_technique_ids:
@@ -284,9 +288,74 @@ class BottomUpHypothesisGenerator:
                     rag_res = rag_retriever.retrieve(query=f"MITRE technique {primary_tech}", top_k=1)
                     if rag_res and rag_res.chunks:
                         top_chunk = rag_res.chunks[0]
+                        rag_snippets.append(f"[{primary_tech}] {top_chunk.text[:250]}")
                         if top_chunk.similarity_score >= 0.60:
                             cand.generation_source = "RAG_ASSISTED"
                             cand.provenance_summary += f" Grounded in MITRE ATT&CK reference ({primary_tech}: similarity {top_chunk.similarity_score:.2f})."
+
+        # LLM Hypothesis Reasoning & Discovery (if enabled and Ollama/Qwen is online)
+        # Strictly pass observed telemetry & RAG context only (never deceptive objective_hint).
+        if self.enable_llm and llm_client.is_available():
+            telemetry_lines = []
+            for ev in evidence_records[:12]:
+                desc = getattr(ev, "description", "") or ""
+                refs = getattr(ev, "entity_refs", {}) or {}
+                if desc:
+                    telemetry_lines.append(f"- {desc} (entities={refs})")
+
+            if telemetry_lines:
+                telemetry_summary = "\n".join(telemetry_lines)
+                rag_context = "\n".join(rag_snippets) or (
+                    f"Extracted patterns: {', '.join(features.network_patterns + features.process_patterns) or 'anomalous telemetry'}"
+                )
+                prompt = build_hypothesis_prompt(
+                    telemetry_summary=telemetry_summary,
+                    rag_context=rag_context,
+                )
+                llm_res = llm_client.generate_structured(
+                    prompt=prompt,
+                    system=SYSTEM_PROMPT_THREAT_HUNTER,
+                    fallback_data={},
+                    temperature=0.0,
+                    use_cache=True,
+                )
+                rationale = str(llm_res.get("rationale") or "").strip()
+                raw_techs = llm_res.get("mitre_technique_ids") or []
+                valid_techs = [
+                    str(t).strip().upper()
+                    for t in raw_techs
+                    if isinstance(t, str) and re.match(r"^T\d{4}(?:\.\d{3})?$", t.strip(), re.IGNORECASE)
+                ]
+
+                if candidates and (rationale or valid_techs):
+                    top = candidates[0]
+                    for tid in valid_techs:
+                        if tid not in top.mitre_technique_ids:
+                            top.mitre_technique_ids.append(tid)
+                    if rationale:
+                        top.provenance_summary += f" LLM assessment ({llm_client.model}): {rationale[:300]}"
+                    top.generation_source = "LLM_ASSISTED"
+                elif not candidates and llm_res.get("label"):
+                    try:
+                        llm_conf = float(llm_res.get("confidence", 0.68))
+                    except (TypeError, ValueError):
+                        llm_conf = 0.68
+                    llm_conf = max(0.30, min(0.92, llm_conf))
+                    candidates.append(
+                        CandidateHypothesis(
+                            label=str(llm_res["label"])[:200],
+                            status="active" if llm_conf < 0.80 else "confirmed",
+                            confidence=round(llm_conf, 4),
+                            mitre_technique_ids=valid_techs or ["T1059"],
+                            generation_source="LLM_ASSISTED",
+                            provenance_summary=(
+                                f"Synthesized by {llm_client.model} from {len(telemetry_lines)} observed telemetry records: "
+                                f"{rationale[:300] or 'evidence-grounded behavioral anomaly.'}"
+                            ),
+                            supporting_evidence_ids=features.supporting_evidence_ids,
+                            contradicting_evidence_ids=features.contradicting_evidence_ids,
+                        )
+                    )
 
         return candidates
 

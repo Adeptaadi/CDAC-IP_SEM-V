@@ -43,9 +43,9 @@ class BenchmarkRunner:
         db.add(inv)
         db.flush()
 
-        # 2. Ingest scenario events as baseline evidence
+        # 2. Ingest all scenario events as baseline evidence
         events = generate_synthetic_scenario_events(scenario_id)
-        for idx, evt in enumerate(events[:5]):
+        for idx, evt in enumerate(events):
             ev = Evidence(
                 evidence_id=uuid4(),
                 investigation_id=inv.investigation_id,

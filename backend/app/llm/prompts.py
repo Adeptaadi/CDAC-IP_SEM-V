@@ -73,3 +73,31 @@ Respond in strict JSON with keys:
   "technical_body": "Detailed markdown technical report with sections: # Attack Narrative, # MITRE ATT&CK Mapping, # Indicators of Compromise (IOCs), # Root Cause Analysis."
 }}
 """
+
+
+def build_response_advisor_prompt(
+    objective: str,
+    findings_summary: str,
+    entities_summary: str,
+) -> str:
+    return f"""Formulate 4 prioritized, safe incident containment recommendations based strictly on the observed entities and findings below.
+
+Objective: {objective}
+
+[AFFECTED ENTITIES]
+{entities_summary}
+
+[OBSERVED FINDINGS]
+{findings_summary}
+
+Respond in strict JSON with key "recommendations" containing a list of 4 objects:
+{{
+  "recommendations": [
+    {{
+      "action": "Specific containment action referencing observed host, IP, user, or process (include network isolation as the top action if a host is compromised)",
+      "risk_level": "low|medium|high|critical",
+      "impact_summary": "Concise operational impact and blast radius assessment"
+    }}
+  ]
+}}
+"""
